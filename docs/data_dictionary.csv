@@ -1,0 +1,14 @@
+﻿字段名,数据类型,说明,备注
+摘要,文本,论文摘要全文,缺失时可能为空；部分记录曾用占位文案后经 tools/refetch_abstracts_arxiv.py 补全或清空
+作者,文本,作者列表,常见为分号分隔的多作者
+引用数,整数,被引用次数,不同来源统计口径可能不同
+来源,文本,元数据来源标识,如 arXiv、Semantic Scholar、OpenAlex、CrossRef、PubMed、Zenodo、Figshare 等
+标题,文本,论文标题,
+URL,文本,详情页或全文链接,部分 OpenAlex 记录可能为 No URL available
+年份,整数,发表或出版年份,
+作者组织机构,文本,机构或来源站给出的单位信息,可能为概括性描述
+关键词,文本,关键词或主题标签,字段内可能含英文逗号
+作者关系网,文本,合著或关系相关简讯,依 MultiSourceDatasetBuilder 填充策略
+细分领域(8大主题),文本,映射后的八大中文主题之一,见 README 中主题设计说明
+期刊/会议,文本,期刊名、会议名,
+DOI,文本,数字对象标识符,仅在使用 fix_ai_hardware_papers_dataset_clean 生成的 13 列终稿 CSV 中出现；主文件 12 列时无此列

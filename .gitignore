@@ -1,0 +1,90 @@
+### IntelliJ IDEA ###
+out/
+!**/src/main/**/out/
+!**/src/test/**/out/
+.idea/
+*.iml
+*.iws
+*.ipr
+shelf/
+workspace.xml
+mavenHomeManager.xml
+
+### Eclipse ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+bin/
+!**/src/main/**/bin/
+!**/src/test/**/bin/
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+
+### VS Code ###
+.vscode/
+
+### Mac OS ###
+.DS_Store
+
+### Windows ###
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+### Maven ###
+target/
+pom.xml.tag
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+pom.xml.next
+release.properties
+dependency-reduced-pom.xml
+buildNumber.properties
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.jar
+
+### Logs ###
+logs/
+*.log
+
+### CSV Output ###
+multi_source_literature_dataset.csv
+
+### LLM 密钥（勿提交） ###
+llm_config.properties
+data/llm_config.properties
+
+### 本地环境变量（勿提交） ###
+.env
+.env.*
+!.env.example
+
+### 大体积词向量原始文件（运行时由 data/processed/glove_subset.npz 提供） ###
+data/word_vectors/
+
+### 数据备份与临时测试产物 ###
+*.bak
+*.before_*
+ai_hardware_papers_dataset_refetched_test*.csv
+
+### Python 缓存与虚拟环境 ###
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+node_modules/
+
+### 临时提取文件 ###
+_template_extract/
+_docx_extract_temp.txt
+_template.zip

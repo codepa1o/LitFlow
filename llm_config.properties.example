@@ -1,0 +1,16 @@
+# 复制为 llm_config.properties（或 data/llm_config.properties），填入密钥后重启 SearchServer。
+# 优先级：环境变量 DEEPSEEK_API_KEY > OPENAI_API_KEY / LLM_API_KEY > 本配置文件
+
+# 必填其一：环境变量 DEEPSEEK_API_KEY，或本文件中的 openai.api.key（须与下方 Base URL 为同一服务商）
+# openai.api.key=
+
+# 服务根地址（国内无法直连 api.openai.com 时，可改用 DeepSeek 等）
+# DeepSeek：https://api.deepseek.com（模型如 deepseek-chat）
+llm.base.url=https://api.deepseek.com
+
+# 可选：若网关完整路径不是「base + /v1/chat/completions」，可填完整 URL（将忽略 llm.base.url 拼接）
+# llm.chat.url=https://example.com/v1/chat/completions
+
+llm.model=deepseek-chat
+llm.max.tokens=4096
+llm.temperature=0.25

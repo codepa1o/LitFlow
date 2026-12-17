@@ -1,0 +1,1825 @@
+const ICONS = {
+  book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>',
+  search:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  chart:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m7 15 4-5 3 3 5-7"/></svg>',
+  graph:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="6" r="2.2"/><circle cx="18" cy="5" r="2.2"/><circle cx="12" cy="13" r="2.4"/><circle cx="19" cy="19" r="2.2"/><path d="m7 7 3.2 4M15.7 7.2 13.6 11M10.3 14.8 17.5 18.2"/></svg>',
+  file:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg>',
+  sparkles:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.4 3.6L7 8l3.6 1.4L12 13l1.4-3.6L17 8l-3.6-1.4L12 3Z"/><path d="m5 14 .9 2.1L8 17l-2.1.9L5 20l-.9-2.1L2 17l2.1-.9L5 14ZM19 14l.9 2.1L22 17l-2.1.9L19 20l-.9-2.1L16 17l2.1-.9L19 14Z"/></svg>',
+  refresh:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.7-3L3 11"/><path d="M3 4v7h7"/><path d="M4 13a8 8 0 0 0 14.7 3L21 13"/><path d="M21 20v-7h-7"/></svg>',
+  copy:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  external:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
+  warning:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.7 2.5 17a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>',
+  empty:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg>',
+};
+
+function make(tag, options = {}, children = []) {
+  const node = document.createElement(tag);
+  if (options.className) node.className = options.className;
+  if (options.text !== undefined && options.text !== null) node.textContent = String(options.text);
+  if (options.attrs) {
+    for (const [key, value] of Object.entries(options.attrs)) {
+      if (value === false || value === null || value === undefined) continue;
+      node.setAttribute(key, value === true ? "" : String(value));
+    }
+  }
+  if (options.style) {
+    for (const [key, value] of Object.entries(options.style)) {
+      if (key.startsWith("--")) node.style.setProperty(key, value);
+      else node.style[key] = value;
+    }
+  }
+  for (const child of children) {
+    if (child === null || child === undefined) continue;
+    node.append(child);
+  }
+  return node;
+}
+
+function icon(name, size = 18) {
+  const wrapper = make("span", { className: "lit-icon", attrs: { "aria-hidden": "true" } });
+  wrapper.style.width = `${size}px`;
+  wrapper.style.height = `${size}px`;
+  wrapper.innerHTML = ICONS[name] || ICONS.book;
+  return wrapper;
+}
+
+function svgNode(tag, attrs = {}, text = null) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === null || value === undefined) continue;
+    node.setAttribute(key, String(value));
+  }
+  if (text !== null) node.textContent = text;
+  return node;
+}
+
+function isHttpUrl(value) {
+  if (!value) return false;
+  try {
+    const parsed = new URL(value, window.location.origin);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function safeText(value, fallback = "") {
+  if (value === null || value === undefined) return fallback;
+  return String(value);
+}
+
+function truncate(value, length) {
+  const text = safeText(value);
+  return text.length > length ? `${text.slice(0, length - 1)}…` : text;
+}
+
+function renderInline(parent, value) {
+  const text = safeText(value);
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\((?:https?:\/\/)[^)]+\)|\[(?:S\d+|\d+)\])/g;
+  let lastIndex = 0;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parent.append(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      parent.append(make("strong", { text: token.slice(2, -2) }));
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      parent.append(make("code", { text: token.slice(1, -1) }));
+    } else if (token.startsWith("[")) {
+      const linkMatch = /^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/.exec(token);
+      if (linkMatch) {
+        const anchor = make("a", {
+          text: linkMatch[1],
+          attrs: { href: linkMatch[2], target: "_blank", rel: "noopener noreferrer" },
+        });
+        parent.append(anchor);
+      } else {
+        parent.append(make("span", { className: "citation-chip", text: token }));
+      }
+    } else {
+      parent.append(document.createTextNode(token));
+    }
+    lastIndex = pattern.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    parent.append(document.createTextNode(text.slice(lastIndex)));
+  }
+}
+
+function renderMarkdown(container, markdown) {
+  container.replaceChildren();
+  const lines = safeText(markdown).split(/\r?\n/);
+  let paragraph = [];
+  let list = null;
+  let listType = null;
+  let codeLines = null;
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    const node = make("p");
+    renderInline(node, paragraph.join(" "));
+    container.append(node);
+    paragraph = [];
+  };
+  const flushList = () => {
+    if (list) container.append(list);
+    list = null;
+    listType = null;
+  };
+  const flushCode = () => {
+    if (codeLines === null) return;
+    const pre = make("pre", { className: "markdown-code" });
+    const code = make("code", { text: codeLines.join("\n") });
+    pre.append(code);
+    container.append(pre);
+    codeLines = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine || "";
+    if (line.trim().startsWith("```")) {
+      flushParagraph();
+      flushList();
+      if (codeLines === null) codeLines = [];
+      else flushCode();
+      continue;
+    }
+    if (codeLines !== null) {
+      codeLines.push(line);
+      continue;
+    }
+    if (!line.trim()) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    const heading = /^(#{1,4})\s+(.+)$/.exec(line);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      const level = Math.min(4, heading[1].length + 1);
+      const node = make(`h${level}`);
+      renderInline(node, heading[2]);
+      container.append(node);
+      continue;
+    }
+    if (/^---+$/.test(line.trim())) {
+      flushParagraph();
+      flushList();
+      container.append(make("hr"));
+      continue;
+    }
+    const unordered = /^\s*[-*]\s+(.+)$/.exec(line);
+    if (unordered) {
+      flushParagraph();
+      if (listType !== "ul") {
+        flushList();
+        list = make("ul");
+        listType = "ul";
+      }
+      const item = make("li");
+      renderInline(item, unordered[1]);
+      list.append(item);
+      continue;
+    }
+    const ordered = /^\s*\d+\.\s+(.+)$/.exec(line);
+    if (ordered) {
+      flushParagraph();
+      if (listType !== "ol") {
+        flushList();
+        list = make("ol");
+        listType = "ol";
+      }
+      const item = make("li");
+      renderInline(item, ordered[1]);
+      list.append(item);
+      continue;
+    }
+    if (line.trim().startsWith(">")) {
+      flushParagraph();
+      flushList();
+      const quote = make("blockquote");
+      renderInline(quote, line.trim().replace(/^>\s?/, ""));
+      container.append(quote);
+      continue;
+    }
+    flushList();
+    paragraph.push(line.trim());
+  }
+  flushParagraph();
+  flushList();
+  flushCode();
+}
+
+function hashString(value) {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function refreshButton(label, handler, signal) {
+  const button = make("button", {
+    className: "lit-button ghost",
+    attrs: { type: "button" },
+  });
+  button.append(icon("refresh", 15), make("span", { text: label }));
+  button.addEventListener("click", handler, { signal });
+  return button;
+}
+
+function emptyState(title, description) {
+  return make("div", { className: "empty-state" }, [
+    icon("empty", 30),
+    make("h3", { text: title }),
+    make("p", { text: description }),
+  ]);
+}
+
+function loadingCards(count = 3) {
+  const wrapper = make("div", { className: "skeleton-list" });
+  for (let index = 0; index < count; index += 1) {
+    wrapper.append(
+      make("div", { className: "skeleton-card" }, [
+        make("div", { className: "skeleton-line wide" }),
+        make("div", { className: "skeleton-line" }),
+        make("div", { className: "skeleton-line short" }),
+      ]),
+    );
+  }
+  return wrapper;
+}
+
+export function mountLiteratureWorkbench(root, context) {
+  const zh = String(context.locale || "zh").toLowerCase().startsWith("zh");
+  const l = (chinese, english) => (zh ? chinese : english);
+  const numberFormat = new Intl.NumberFormat(zh ? "zh-CN" : "en-US");
+  const internalController = new AbortController();
+  const lifecycle = internalController.signal;
+  let disposed = false;
+  const active = () => !disposed && !internalController.signal.aborted && !context.signal?.aborted;
+
+  const styleLink = make("link", {
+    attrs: {
+      rel: "stylesheet",
+      crossorigin: "use-credentials",
+      href: new URL("../styles.css", import.meta.url).href,
+    },
+  });
+
+  const shell = make("div", { className: "lit-shell" });
+  const offlineBanner = make("div", {
+    className: "banner error",
+    attrs: { role: "alert", hidden: true },
+  });
+  const offlineText = make("div", { className: "banner-copy" });
+  const offlineRetry = refreshButton(l("重新连接", "Reconnect"), () => void loadOverview(), lifecycle);
+  offlineRetry.classList.add("compact");
+  offlineBanner.append(icon("warning", 18), offlineText, offlineRetry);
+
+  const hero = make("section", { className: "lit-hero" });
+  const heroTop = make("div", { className: "hero-top" });
+  const heroBadge = make("div", { className: "hero-badge" }, [
+    icon("book", 15),
+    make("span", { text: l("LitFlow 文献知识图谱", "LitFlow — Literature Knowledge Graph") }),
+  ]);
+  const heroTitle = make("h2", { text: l("从文献证据到研究洞察", "From paper evidence to research insight") });
+  const heroSubtitle = make("p", {
+    text: l(
+      "在统一工作台内追踪主题演化、检索论文、探索知识图谱，并生成带证据链的综述草稿。",
+      "Track topic evolution, search papers, explore the knowledge graph and draft evidence-grounded surveys in one workbench.",
+    ),
+  });
+  heroTop.append(heroBadge, heroTitle, heroSubtitle);
+  const statsGrid = make("div", { className: "stats-grid" });
+  const statusRow = make("div", { className: "status-row" });
+  hero.append(heroTop, statsGrid, statusRow);
+
+  const tabs = make("nav", {
+    className: "lit-tabs",
+    attrs: { role: "tablist", "aria-label": l("文献工作台视图", "Literature workbench views") },
+  });
+  const panels = make("div", { className: "tab-panels" });
+  const tabConfig = [
+    { id: "search", icon: "search", zh: "文献检索", en: "Search" },
+    { id: "evolution", icon: "chart", zh: "主题演化", en: "Topic evolution" },
+    { id: "graph", icon: "graph", zh: "知识图谱", en: "Knowledge graph" },
+    { id: "survey", icon: "file", zh: "综述工作台", en: "Survey studio" },
+  ];
+  const tabButtons = new Map();
+  const panelMap = new Map();
+  for (const item of tabConfig) {
+    const button = make("button", {
+      className: "lit-tab",
+      attrs: {
+        type: "button",
+        role: "tab",
+        id: `lit-tab-${item.id}`,
+        "aria-controls": `lit-panel-${item.id}`,
+        "aria-selected": "false",
+      },
+    });
+    button.append(icon(item.icon, 16), make("span", { text: l(item.zh, item.en) }));
+    button.addEventListener("click", () => void selectTab(item.id), { signal: lifecycle });
+    tabButtons.set(item.id, button);
+    tabs.append(button);
+    const panel = make("section", {
+      className: "lit-panel",
+      attrs: {
+        id: `lit-panel-${item.id}`,
+        role: "tabpanel",
+        "aria-labelledby": `lit-tab-${item.id}`,
+        hidden: true,
+      },
+    });
+    panelMap.set(item.id, panel);
+    panels.append(panel);
+  }
+  tabs.addEventListener(
+    "keydown",
+    (event) => {
+      if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      const order = tabConfig.map((item) => item.id);
+      const current = order.findIndex((id) => tabButtons.get(id).classList.contains("active"));
+      const direction = event.key === "ArrowRight" ? 1 : -1;
+      const next = (current + direction + order.length) % order.length;
+      event.preventDefault();
+      void selectTab(order[next]);
+      tabButtons.get(order[next]).focus();
+    },
+    { signal: lifecycle },
+  );
+
+  shell.append(offlineBanner, hero, tabs, panels);
+  root.append(styleLink, shell);
+
+  let overview = null;
+  let evolution = null;
+  let evolutionError = "";
+  let activeTab = "";
+  let searchMode = "keyword";
+  let searchGeneration = 0;
+  let graphData = null;
+  let graphLoading = false;
+  let surveyLoading = false;
+  let currentSurvey = null;
+  let historyData = null;
+  let historyLoading = false;
+  let disabledSeries = new Set();
+
+  const offline = (error) => {
+    offlineBanner.hidden = false;
+    offlineText.replaceChildren(
+      make("strong", { text: l("文献服务暂不可用", "Literature service is unavailable") }),
+      make("span", {
+        text: l(
+          "请确认 Docker 中的 litflow-api、litflow-neo4j 与 litflow-postgres 正在运行。",
+          "Check that litflow-api, litflow-neo4j and litflow-postgres are running in Docker.",
+        ),
+      }),
+      make("code", { text: truncate(error?.message || String(error || ""), 180) }),
+    );
+  };
+  const clearOffline = () => {
+    offlineBanner.hidden = true;
+    offlineText.replaceChildren();
+  };
+
+  function renderOverview() {
+    statsGrid.replaceChildren();
+    if (!overview) return;
+    const stats = [
+      {
+        label: l("论文总量", "Papers"),
+        value: numberFormat.format(overview.paperCount || 0),
+        hint: l("已清洗并索引", "Cleaned and indexed"),
+      },
+      {
+        label: l("研究主题", "Topics"),
+        value: numberFormat.format(overview.topicCount || 0),
+        hint: l("覆盖主题模型结果", "From topic model"),
+      },
+      {
+        label: l("年份跨度", "Year span"),
+        value:
+          overview.yearMin && overview.yearMax
+            ? `${overview.yearMin}–${overview.yearMax}`
+            : "—",
+        hint: l("年度主题结构", "Annual topic structure"),
+      },
+      {
+        label: l("作者数量", "Authors"),
+        value: numberFormat.format(overview.authorCount || 0),
+        hint: l("图谱作者实体", "Author entities"),
+      },
+    ];
+    for (const stat of stats) {
+      statsGrid.append(
+        make("article", { className: "stat-card" }, [
+          make("span", { className: "stat-label", text: stat.label }),
+          make("strong", { className: "stat-value", text: stat.value }),
+          make("span", { className: "stat-hint", text: stat.hint }),
+        ]),
+      );
+    }
+    statusRow.replaceChildren();
+    const graphReady = Boolean(overview.graph?.ready);
+    const historyReady = Boolean(overview.history?.available);
+    const llmReady = Boolean(overview.llm?.configured);
+    const statusChips = [
+      {
+        text: graphReady ? l("Neo4j 已连接", "Neo4j connected") : l("本地检索回退", "Local search fallback"),
+        tone: graphReady ? "good" : "warn",
+        title: overview.graph?.error || "",
+      },
+      {
+        text: overview.search?.gloveLoaded
+          ? l("GloVe 词向量已加载", "GloVe vectors loaded")
+          : l("TF-IDF 混合索引", "TF-IDF hybrid index"),
+        tone: "info",
+      },
+      {
+        text: llmReady
+          ? l(`LLM 已连接 · ${overview.llm.model}`, `LLM ready · ${overview.llm.model}`)
+          : l("证据草稿模式", "Evidence draft mode"),
+        tone: llmReady ? "good" : "muted",
+      },
+      {
+        text: historyReady ? l("PostgreSQL 历史已启用", "PostgreSQL history enabled") : l("历史库未连接", "History unavailable"),
+        tone: historyReady ? "good" : "warn",
+      },
+    ];
+    for (const chip of statusChips) {
+      statusRow.append(
+        make("span", {
+          className: `status-chip ${chip.tone}`,
+          text: chip.text,
+          attrs: chip.title ? { title: chip.title } : undefined,
+        }),
+      );
+    }
+    fillTopicSelect();
+    renderSurveyStatus();
+    if (activeTab === "survey") void loadHistory();
+  }
+
+  async function loadOverview() {
+    clearOffline();
+    if (!overview) {
+      statsGrid.replaceChildren(loadingCards(1));
+    }
+    try {
+      const data = await context.callBackend("overview", {});
+      if (!active()) return;
+      overview = data;
+      renderOverview();
+      if (!evolution) await loadEvolution();
+    } catch (error) {
+      if (!active()) return;
+      offline(error);
+      statsGrid.replaceChildren();
+      statusRow.replaceChildren();
+    }
+  }
+
+  async function selectTab(id) {
+    activeTab = id;
+    for (const [tabId, button] of tabButtons) {
+      const selected = tabId === id;
+      button.classList.toggle("active", selected);
+      button.setAttribute("aria-selected", selected ? "true" : "false");
+      panelMap.get(tabId).hidden = !selected;
+    }
+    if (id === "evolution" && !evolution) await loadEvolution();
+    if (id === "graph" && !graphData && !graphLoading) await runGraph();
+    if (id === "survey") await loadHistory();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Search
+  // ---------------------------------------------------------------------------
+  const searchPanel = panelMap.get("search");
+  const searchHead = make("div", { className: "section-head" }, [
+    make("div", {}, [
+      make("h3", { text: l("文献检索", "Literature search") }),
+      make("p", {
+        text: l(
+          "在 Neo4j 图谱中按主题、标题、作者或摘要匹配，或使用混合语义向量寻找相关论文。",
+          "Match topics, titles, authors or abstracts in Neo4j, or use hybrid semantic retrieval for research questions.",
+        ),
+      }),
+    ]),
+  ]);
+  const searchForm = make("form", { className: "search-form" });
+  const modeSwitch = make("div", {
+    className: "segmented",
+    attrs: { role: "group", "aria-label": l("检索方式", "Search mode") },
+  });
+  const keywordModeButton = make("button", {
+    className: "segment active",
+    text: l("关键词图谱", "Keyword graph"),
+    attrs: { type: "button", "aria-pressed": "true" },
+  });
+  const semanticModeButton = make("button", {
+    className: "segment",
+    text: l("语义向量", "Semantic vector"),
+    attrs: { type: "button", "aria-pressed": "false" },
+  });
+  modeSwitch.append(keywordModeButton, semanticModeButton);
+  const searchInput = make("input", {
+    className: "lit-input",
+    attrs: {
+      type: "search",
+      maxlength: "500",
+      placeholder: l("输入研究主题、方法或论文关键词…", "Enter a topic, method or paper keyword…"),
+      "aria-label": l("检索词", "Search query"),
+    },
+  });
+  const searchLimit = make("select", {
+    className: "lit-select",
+    attrs: { "aria-label": l("结果数量", "Result count") },
+  });
+  for (const value of [5, 10, 20]) {
+    searchLimit.append(make("option", { text: l(`${value} 篇`, `${value} papers`), attrs: { value } }));
+  }
+  searchLimit.value = "10";
+  const searchSubmit = make("button", {
+    className: "lit-button primary",
+    attrs: { type: "submit" },
+  });
+  searchSubmit.append(icon("search", 16), make("span", { text: l("检索", "Search") }));
+  searchForm.append(modeSwitch, searchInput, searchLimit, searchSubmit);
+  const quickQueries = make("div", { className: "quick-row" });
+  const quickItems = zh
+    ? ["图神经网络 链接预测", "大语言模型", "多模态", "强化学习", "知识图谱"]
+    : ["graph neural network", "large language model", "multimodal", "reinforcement learning", "knowledge graph"];
+  for (const query of quickItems) {
+    const chip = make("button", { className: "query-chip", text: query, attrs: { type: "button" } });
+    chip.addEventListener(
+      "click",
+      () => {
+        searchInput.value = query;
+        void runSearch();
+      },
+      { signal: lifecycle },
+    );
+    quickQueries.append(chip);
+  }
+  const searchMeta = make("p", { className: "result-meta", attrs: { role: "status", "aria-live": "polite" } });
+  const searchResults = make("div", { className: "search-results" });
+  searchPanel.append(searchHead, searchForm, quickQueries, searchMeta, searchResults);
+
+  const setSearchMode = (mode) => {
+    searchMode = mode;
+    const keyword = mode === "keyword";
+    keywordModeButton.classList.toggle("active", keyword);
+    semanticModeButton.classList.toggle("active", !keyword);
+    keywordModeButton.setAttribute("aria-pressed", keyword ? "true" : "false");
+    semanticModeButton.setAttribute("aria-pressed", keyword ? "false" : "true");
+    searchInput.placeholder = keyword
+      ? l("输入主题、标题、作者或关键词…", "Enter a topic, title, author or keyword…")
+      : l("用自然语言描述你关心的研究问题…", "Describe your research question in natural language…");
+  };
+  keywordModeButton.addEventListener("click", () => setSearchMode("keyword"), { signal: lifecycle });
+  semanticModeButton.addEventListener("click", () => setSearchMode("semantic"), { signal: lifecycle });
+  searchForm.addEventListener(
+    "submit",
+    (event) => {
+      event.preventDefault();
+      void runSearch();
+    },
+    { signal: lifecycle },
+  );
+
+  function paperTitleNode(paper, className = "paper-title") {
+    if (isHttpUrl(paper.url)) {
+      const anchor = make("a", {
+        className,
+        text: paper.title || l("未命名论文", "Untitled paper"),
+        attrs: { href: paper.url, target: "_blank", rel: "noopener noreferrer" },
+      });
+      anchor.append(icon("external", 12));
+      return anchor;
+    }
+    return make("span", { className, text: paper.title || l("未命名论文", "Untitled paper") });
+  }
+
+  function renderKeywordResults(data) {
+    const topics = data.topics || [];
+    if (!topics.length) {
+      searchResults.replaceChildren(
+        emptyState(
+          l("没有匹配的论文", "No matching papers"),
+          l("尝试缩短关键词，或切换到语义向量检索。", "Try a shorter keyword or switch to semantic search."),
+        ),
+      );
+      return;
+    }
+    searchResults.replaceChildren();
+    for (const topic of topics) {
+      const group = make("article", { className: "result-card topic-group" });
+      const groupHead = make("header", { className: "topic-group-head" });
+      const titleWrap = make("div", { className: "topic-title-wrap" });
+      titleWrap.append(
+        make("span", {
+          className: "topic-dot",
+          style: { background: topic.topicColor || "#888888" },
+        }),
+        make("h4", { text: topic.topicName || l(`主题 ${topic.topicId}`, `Topic ${topic.topicId}`) }),
+      );
+      const badges = make("div", { className: "mini-badges" }, [
+        make("span", {
+          className: "mini-badge",
+          text: l(`共 ${topic.total ?? topic.papers?.length ?? 0} 篇`, `${topic.total ?? topic.papers?.length ?? 0} papers`),
+        }),
+        make("span", {
+          className: "mini-badge",
+          text: l(`热度 ${Number(topic.topicHotness || 0).toFixed(1)}`, `Heat ${Number(topic.topicHotness || 0).toFixed(1)}`),
+        }),
+      ]);
+      groupHead.append(titleWrap, badges);
+      const list = make("div", { className: "paper-list" });
+      for (const paper of topic.papers || []) {
+        const row = make("div", { className: "paper-row" });
+        const main = make("div", { className: "paper-main" });
+        main.append(paperTitleNode(paper));
+        const metaParts = [];
+        if (paper.year) metaParts.push(String(paper.year));
+        if (paper.venue) metaParts.push(truncate(paper.venue, 42));
+        if (paper.citations !== undefined && paper.citations !== null) {
+          metaParts.push(l(`引用 ${paper.citations}`, `${paper.citations} citations`));
+        }
+        main.append(make("div", { className: "paper-meta", text: metaParts.join(" · ") }));
+        const strength = Math.max(0, Math.min(1, Number(paper.membershipStrength || 0)));
+        const meter = make("div", { className: "membership", attrs: { title: l(`主题归属强度 ${(strength * 100).toFixed(0)}%`, `Topic membership ${(strength * 100).toFixed(0)}%`) } }, [
+          make("div", { className: "membership-track" }, [
+            make("div", { className: "membership-fill", style: { width: `${strength * 100}%`, background: topic.topicColor || "#888888" } }),
+          ]),
+        ]);
+        row.append(main, meter);
+        list.append(row);
+      }
+      group.append(groupHead, list);
+      searchResults.append(group);
+    }
+  }
+
+  function renderSemanticResults(data) {
+    const papers = data.papers || [];
+    if (!papers.length) {
+      searchResults.replaceChildren(
+        emptyState(
+          l("没有语义上接近的论文", "No semantically close papers"),
+          l("尝试使用更具体的英文方法名或研究问题。", "Try a more specific method name or research question."),
+        ),
+      );
+      return;
+    }
+    searchResults.replaceChildren();
+    for (const paper of papers) {
+      const card = make("article", { className: "result-card semantic-card" });
+      const score = Math.max(0, Math.min(1, Number(paper.similarity || 0)));
+      const scoreWrap = make("div", { className: "semantic-score" });
+      scoreWrap.append(
+        make("strong", { text: `${Math.round(score * 100)}%` }),
+        make("span", { text: l("相关度", "match") }),
+        make("div", { className: "membership-track" }, [
+          make("div", { className: "membership-fill", style: { width: `${score * 100}%`, background: paper.topicColor || "var(--primary)" } }),
+        ]),
+      );
+      const body = make("div", { className: "semantic-body" });
+      const topLine = make("div", { className: "semantic-topline" });
+      const title = paperTitleNode(paper);
+      topLine.append(title);
+      if (paper.topicName) {
+        topLine.append(make("span", { className: "topic-chip", text: paper.topicName }));
+      }
+      body.append(topLine);
+      const metaParts = [];
+      if (paper.year) metaParts.push(String(paper.year));
+      if (paper.authors) metaParts.push(truncate(paper.authors, 90));
+      if (paper.source) metaParts.push(paper.source);
+      if (paper.citations !== undefined && paper.citations !== null) {
+        metaParts.push(l(`引用 ${paper.citations}`, `${paper.citations} citations`));
+      }
+      body.append(make("div", { className: "paper-meta", text: metaParts.join(" · ") }));
+      if (paper.abstract) {
+        body.append(make("p", { className: "paper-abstract", text: paper.abstract }));
+      }
+      if (paper.keywords) {
+        const keywordRow = make("div", { className: "keyword-row" });
+        for (const keyword of String(paper.keywords).split(/[,;，；]/).map((item) => item.trim()).filter(Boolean).slice(0, 6)) {
+          keywordRow.append(make("span", { className: "keyword-chip", text: keyword }));
+        }
+        body.append(keywordRow);
+      }
+      card.append(scoreWrap, body);
+      searchResults.append(card);
+    }
+  }
+
+  async function runSearch() {
+    const query = searchInput.value.trim();
+    if (!query) {
+      searchMeta.textContent = l("请输入检索词。", "Enter a search query.");
+      searchInput.focus();
+      return;
+    }
+    const generation = ++searchGeneration;
+    searchMeta.textContent = l("正在检索文献…", "Searching literature…");
+    searchResults.replaceChildren(loadingCards(3));
+    searchSubmit.disabled = true;
+    try {
+      const action = searchMode === "keyword" ? "keyword_search" : "semantic_search";
+      const data = await context.callBackend(action, { query, limit: Number(searchLimit.value) });
+      if (!active() || generation !== searchGeneration) return;
+      if (searchMode === "keyword") {
+        const topicCount = (data.topics || []).length;
+        const paperCount = (data.topics || []).reduce((sum, item) => sum + (item.papers?.length || 0), 0);
+        searchMeta.textContent =
+          topicCount > 0
+            ? l(
+                `匹配 ${topicCount} 个主题，展示 ${paperCount} 篇代表论文 · 来源：${data.source === "neo4j" ? "Neo4j" : "本地回退"}`,
+                `${topicCount} topics, ${paperCount} representative papers · source: ${data.source === "neo4j" ? "Neo4j" : "local fallback"}`,
+              )
+            : l("没有检索结果。", "No results.");
+        renderKeywordResults(data);
+      } else {
+        searchMeta.textContent = l(
+          `返回 ${(data.papers || []).length} 篇论文 · 引擎：${data.engine || "hybrid"}`,
+          `${(data.papers || []).length} papers returned · engine: ${data.engine || "hybrid"}`,
+        );
+        renderSemanticResults(data);
+      }
+    } catch (error) {
+      if (!active() || generation !== searchGeneration) return;
+      searchMeta.textContent = "";
+      searchResults.replaceChildren(
+        make("div", { className: "banner error", attrs: { role: "alert" } }, [
+          icon("warning", 18),
+          make("div", { className: "banner-copy" }, [
+            make("strong", { text: l("检索失败", "Search failed") }),
+            make("span", { text: truncate(error?.message || String(error), 220) }),
+          ]),
+        ]),
+      );
+    } finally {
+      if (active()) searchSubmit.disabled = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Topic evolution
+  // ---------------------------------------------------------------------------
+  const evolutionPanel = panelMap.get("evolution");
+  const evolutionHead = make("div", { className: "section-head" }, [
+    make("div", {}, [
+      make("h3", { text: l("主题强度演化", "Topic evolution") }),
+      make("p", {
+        text: l(
+          "观察 8 个研究主题在年度文献结构中的相对占比变化。点击图例可突出或隐藏单个主题。",
+          "Inspect how eight research topics shift in the annual literature mix. Toggle the legend to focus on individual series.",
+        ),
+      }),
+    ]),
+  ]);
+  const evolutionContent = make("div", { className: "evolution-content" });
+  evolutionPanel.append(evolutionHead, evolutionContent);
+
+  async function loadEvolution() {
+    evolutionError = "";
+    evolutionContent.replaceChildren(loadingCards(1));
+    try {
+      const data = await context.callBackend("topic_evolution", {});
+      if (!active()) return;
+      evolution = data;
+      renderEvolution();
+    } catch (error) {
+      if (!active()) return;
+      evolutionError = error?.message || String(error);
+      evolution = null;
+      renderEvolution();
+    }
+  }
+
+  function renderEvolution() {
+    if (evolutionError) {
+      evolutionContent.replaceChildren(
+        make("div", { className: "banner error" }, [
+          icon("warning", 18),
+          make("div", { className: "banner-copy" }, [
+            make("strong", { text: l("主题演化数据加载失败", "Could not load topic evolution") }),
+            make("span", { text: truncate(evolutionError, 220) }),
+          ]),
+          refreshButton(l("重试", "Retry"), () => void loadEvolution(), lifecycle),
+        ]),
+      );
+      return;
+    }
+    const years = evolution?.years || [];
+    const series = (evolution?.series || []).filter((item) => Array.isArray(item.values) && item.values.length);
+    if (!years.length || !series.length) {
+      evolutionContent.replaceChildren(
+        emptyState(
+          l("暂无主题演化数据", "No topic evolution data"),
+          l("请确认 data/evolution/topic_evolution.csv 已生成。", "Check that topic_evolution.csv is available."),
+        ),
+      );
+      return;
+    }
+
+    evolutionContent.replaceChildren();
+    const chartCard = make("div", { className: "chart-card" });
+    const chartTop = make("div", { className: "chart-top" }, [
+      make("div", {}, [
+        make("h4", { text: l("年度主题结构占比", "Annual topic share") }),
+        make("p", { text: l("基于主题模型的年度主题强度", "Topic strength derived from the topic model") }),
+      ]),
+      make("span", { className: "chart-unit", text: "%" }),
+    ]);
+    const chartHost = make("div", { className: "chart-host" });
+    const legend = make("div", { className: "chart-legend" });
+    chartCard.append(chartTop, chartHost, legend);
+    const insightRow = make("div", { className: "insight-grid" });
+    const tableDetails = make("details", { className: "data-details" });
+    tableDetails.append(make("summary", { text: l("查看年度数据表", "View annual data table") }));
+    const tableWrap = make("div", { className: "table-wrap" });
+    tableDetails.append(tableWrap);
+    evolutionContent.append(chartCard, insightRow, tableDetails);
+
+    const drawChart = () => {
+      chartHost.replaceChildren();
+      legend.replaceChildren();
+      const width = 920;
+      const height = 380;
+      const pad = { left: 56, right: 22, top: 24, bottom: 42 };
+      const plotWidth = width - pad.left - pad.right;
+      const plotHeight = height - pad.top - pad.bottom;
+      const maxValue = Math.max(0.01, ...series.flatMap((item) => item.values.map((value) => Number(value) || 0)));
+      const step = maxValue > 0.2 ? 0.05 : 0.025;
+      const yMax = Math.ceil((maxValue * 1.1) / step) * step;
+      const xFor = (index) => (years.length === 1 ? pad.left + plotWidth / 2 : pad.left + (index / (years.length - 1)) * plotWidth);
+      const yFor = (value) => pad.top + plotHeight - (Math.max(0, Math.min(yMax, value)) / yMax) * plotHeight;
+
+      const svg = svgNode("svg", {
+        viewBox: `0 0 ${width} ${height}`,
+        class: "evolution-svg",
+        role: "img",
+        "aria-label": l("年度主题结构占比折线图", "Annual topic share line chart"),
+        preserveAspectRatio: "xMidYMid meet",
+      });
+      for (let tick = 0; tick <= 5; tick += 1) {
+        const value = (yMax * tick) / 5;
+        const y = yFor(value);
+        svg.append(
+          svgNode("line", { x1: pad.left, x2: width - pad.right, y1: y, y2: y, class: "chart-grid" }),
+          svgNode(
+            "text",
+            { x: pad.left - 10, y: y + 4, "text-anchor": "end", class: "chart-axis-label" },
+            `${Math.round(value * 100)}%`,
+          ),
+        );
+      }
+      years.forEach((year, index) => {
+        const x = xFor(index);
+        svg.append(
+          svgNode("line", { x1: x, x2: x, y1: pad.top, y2: height - pad.bottom, class: "chart-grid vertical" }),
+          svgNode(
+            "text",
+            { x, y: height - 16, "text-anchor": "middle", class: "chart-axis-label" },
+            String(year),
+          ),
+        );
+      });
+      for (const item of series) {
+        if (disabledSeries.has(item.topicId)) continue;
+        const points = item.values.map((value, index) => [xFor(index), yFor(Number(value) || 0)]);
+        if (!points.length) continue;
+        const path = points.map(([x, y], index) => `${index === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`).join(" ");
+        svg.append(
+          svgNode("path", {
+            d: path,
+            fill: "none",
+            stroke: item.color,
+            "stroke-width": 2.4,
+            "stroke-linejoin": "round",
+            "stroke-linecap": "round",
+            class: "chart-line",
+          }),
+        );
+        points.forEach(([x, y], index) => {
+          const circle = svgNode("circle", {
+            cx: x,
+            cy: y,
+            r: 3.5,
+            fill: item.color,
+            stroke: "var(--card, #fff)",
+            "stroke-width": 1.5,
+            class: "chart-point",
+          });
+          circle.append(
+            svgNode(
+              "title",
+              {},
+              `${item.name} · ${years[index]} · ${((Number(item.values[index]) || 0) * 100).toFixed(1)}%`,
+            ),
+          );
+          svg.append(circle);
+        });
+      }
+      chartHost.append(svg);
+
+      for (const item of series) {
+        const button = make("button", {
+          className: `legend-item${disabledSeries.has(item.topicId) ? " disabled" : ""}`,
+          attrs: { type: "button", "aria-pressed": disabledSeries.has(item.topicId) ? "false" : "true" },
+        });
+        button.append(
+          make("span", { className: "legend-dot", style: { background: item.color } }),
+          make("span", { text: item.name }),
+        );
+        button.addEventListener(
+          "click",
+          () => {
+            if (disabledSeries.has(item.topicId)) disabledSeries.delete(item.topicId);
+            else if (disabledSeries.size < series.length - 1) disabledSeries.add(item.topicId);
+            drawChart();
+          },
+          { signal: lifecycle },
+        );
+        legend.append(button);
+      }
+    };
+    drawChart();
+
+    const changes = series.map((item) => {
+      const first = Number(item.values[0]) || 0;
+      const last = Number(item.values[item.values.length - 1]) || 0;
+      return { name: item.name, color: item.color, delta: last - first, last, first };
+    });
+    changes.sort((a, b) => b.delta - a.delta);
+    const strongest = [...changes].sort((a, b) => b.last - a.last)[0];
+    const rise = changes[0];
+    const fall = changes[changes.length - 1];
+    const insightCards = [
+      {
+        label: l("上升最快", "Fastest rising"),
+        value: rise?.name || "—",
+        detail: rise ? `${rise.delta >= 0 ? "+" : ""}${(rise.delta * 100).toFixed(1)}%` : "",
+        color: rise?.color,
+      },
+      {
+        label: l("回落最明显", "Sharpest decline"),
+        value: fall?.name || "—",
+        detail: fall ? `${(fall.delta * 100).toFixed(1)}%` : "",
+        color: fall?.color,
+      },
+      {
+        label: l("最新年度占比最高", "Largest latest share"),
+        value: strongest?.name || "—",
+        detail: strongest ? `${(strongest.last * 100).toFixed(1)}%` : "",
+        color: strongest?.color,
+      },
+    ];
+    for (const card of insightCards) {
+      insightRow.append(
+        make("article", { className: "insight-card" }, [
+          make("span", { className: "insight-label", text: card.label }),
+          make("div", { className: "insight-value-row" }, [
+            make("span", { className: "legend-dot", style: { background: card.color || "#888" } }),
+            make("strong", { text: card.value }),
+          ]),
+          make("span", { className: "insight-detail", text: card.detail }),
+        ]),
+      );
+    }
+
+    const table = make("table", { className: "data-table" });
+    const thead = make("thead");
+    const headRow = make("tr", {}, [make("th", { text: l("年份", "Year") })]);
+    for (const item of series) headRow.append(make("th", { text: item.name }));
+    thead.append(headRow);
+    const tbody = make("tbody");
+    years.forEach((year, rowIndex) => {
+      const row = make("tr", {}, [make("td", { text: String(year) })]);
+      for (const item of series) {
+        row.append(make("td", { text: `${((Number(item.values[rowIndex]) || 0) * 100).toFixed(1)}%` }));
+      }
+      tbody.append(row);
+    });
+    table.append(thead, tbody);
+    tableWrap.append(table);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Knowledge graph
+  // ---------------------------------------------------------------------------
+  const graphPanel = panelMap.get("graph");
+  const graphHead = make("div", { className: "section-head" }, [
+    make("div", {}, [
+      make("h3", { text: l("知识图谱探索", "Knowledge graph explorer") }),
+      make("p", {
+        text: l(
+          "围绕主题查看代表论文、作者与主题演化关联。点击节点查看证据详情。",
+          "Inspect representative papers, authors and topic relationships. Select a node for details.",
+        ),
+      }),
+    ]),
+  ]);
+  const graphForm = make("form", { className: "graph-form" });
+  const graphTopicSelect = make("select", {
+    className: "lit-select",
+    attrs: { "aria-label": l("选择主题", "Select topic") },
+  });
+  graphTopicSelect.append(make("option", { text: l("全部主题", "All topics"), attrs: { value: "" } }));
+  const graphQueryInput = make("input", {
+    className: "lit-input",
+    attrs: {
+      type: "search",
+      maxlength: "300",
+      placeholder: l("筛选主题、论文关键词或作者…", "Filter by topic, keyword or author…"),
+      "aria-label": l("图谱筛选", "Graph filter"),
+    },
+  });
+  const graphSubmit = make("button", { className: "lit-button primary", attrs: { type: "submit" } });
+  graphSubmit.append(icon("graph", 16), make("span", { text: l("探索图谱", "Explore") }));
+  graphForm.append(graphTopicSelect, graphQueryInput, graphSubmit);
+  const graphBody = make("div", { className: "graph-layout" });
+  const graphCard = make("div", { className: "graph-card" });
+  const graphLegend = make("div", { className: "graph-legend" });
+  const graphCanvas = make("div", { className: "graph-canvas" });
+  graphCard.append(graphLegend, graphCanvas);
+  const graphDetail = make("aside", { className: "graph-detail" });
+  graphBody.append(graphCard, graphDetail);
+  graphPanel.append(graphHead, graphForm, graphBody);
+
+  function fillTopicSelect() {
+    const current = graphTopicSelect.value;
+    graphTopicSelect.replaceChildren(make("option", { text: l("全部主题", "All topics"), attrs: { value: "" } }));
+    for (const topic of overview?.topics || []) {
+      graphTopicSelect.append(
+        make("option", {
+          text: `${topic.name} (${topic.paperCount})`,
+          attrs: { value: String(topic.id) },
+        }),
+      );
+    }
+    if (current && [...graphTopicSelect.options].some((option) => option.value === current)) {
+      graphTopicSelect.value = current;
+    }
+  }
+  graphForm.addEventListener(
+    "submit",
+    (event) => {
+      event.preventDefault();
+      void runGraph();
+    },
+    { signal: lifecycle },
+  );
+
+  function renderGraphPlaceholder() {
+    graphDetail.replaceChildren(
+      make("div", { className: "detail-empty" }, [
+        icon("graph", 28),
+        make("h4", { text: l("选择一个节点", "Select a node") }),
+        make("p", {
+          text: l("点击图中的主题、论文或作者，可查看它的元数据与来源链接。", "Choose a topic, paper or author node to inspect its metadata and source link."),
+        }),
+      ]),
+    );
+  }
+
+  function layoutGraph(nodes, edges, width = 860, height = 520) {
+    const positions = new Map();
+    const topics = nodes.filter((node) => node.type === "topic");
+    const others = nodes.filter((node) => node.type !== "topic");
+    topics.forEach((node, index) => {
+      const angle = -Math.PI / 2 + (index * Math.PI * 2) / Math.max(1, topics.length);
+      positions.set(node.id, {
+        x: width / 2 + Math.cos(angle) * width * 0.32,
+        y: height / 2 + Math.sin(angle) * height * 0.31,
+        vx: 0,
+        vy: 0,
+        fixed: true,
+      });
+    });
+    others.forEach((node, index) => {
+      const incident = edges.filter((edge) => edge.source === node.id || edge.target === node.id);
+      const neighbours = incident
+        .map((edge) => positions.get(edge.source === node.id ? edge.target : edge.source))
+        .filter(Boolean);
+      let base = { x: width / 2, y: height / 2 };
+      if (neighbours.length) {
+        base = {
+          x: neighbours.reduce((sum, point) => sum + point.x, 0) / neighbours.length,
+          y: neighbours.reduce((sum, point) => sum + point.y, 0) / neighbours.length,
+        };
+      }
+      const hash = hashString(node.id);
+      const angle = ((hash % 360) / 180) * Math.PI + index * 0.7;
+      const radius = 34 + (hash % 64);
+      positions.set(node.id, {
+        x: base.x + Math.cos(angle) * radius,
+        y: base.y + Math.sin(angle) * radius,
+        vx: 0,
+        vy: 0,
+        fixed: false,
+      });
+    });
+    const nodeList = nodes.map((node) => positions.get(node.id));
+    const charge = (node) => (node.type === "topic" ? 1250 : node.type === "paper" ? 360 : 180);
+    for (let iteration = 0; iteration < 95; iteration += 1) {
+      for (let index = 0; index < nodes.length; index += 1) {
+        const a = positions.get(nodes[index].id);
+        for (let otherIndex = index + 1; otherIndex < nodes.length; otherIndex += 1) {
+          const b = positions.get(nodes[otherIndex].id);
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          let distanceSquared = dx * dx + dy * dy;
+          if (distanceSquared < 1) {
+            dx = (hashString(nodes[index].id + nodes[otherIndex].id) % 9) - 4;
+            dy = 2.5;
+            distanceSquared = dx * dx + dy * dy || 1;
+          }
+          const distance = Math.sqrt(distanceSquared);
+          const force = (charge(nodes[index]) + charge(nodes[otherIndex]) * 0.5) / Math.max(distanceSquared, 650);
+          const fx = (dx / distance) * force;
+          const fy = (dy / distance) * force;
+          if (!a.fixed) {
+            a.vx -= fx;
+            a.vy -= fy;
+          }
+          if (!b.fixed) {
+            b.vx += fx;
+            b.vy += fy;
+          }
+        }
+      }
+      for (const edge of edges) {
+        const a = positions.get(edge.source);
+        const b = positions.get(edge.target);
+        if (!a || !b) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const distance = Math.max(1, Math.hypot(dx, dy));
+        const desired = edge.type === "topic-paper" ? 88 : edge.type === "paper-author" ? 44 : 155;
+        const force = (distance - desired) * (edge.type === "paper-author" ? 0.012 : 0.016);
+        const fx = (dx / distance) * force;
+        const fy = (dy / distance) * force;
+        if (!a.fixed) {
+          a.vx += fx;
+          a.vy += fy;
+        }
+        if (!b.fixed) {
+          b.vx -= fx;
+          b.vy -= fy;
+        }
+      }
+      for (let index = 0; index < nodes.length; index += 1) {
+        const point = positions.get(nodes[index].id);
+        if (point.fixed) continue;
+        point.vx += (width / 2 - point.x) * 0.0022;
+        point.vy += (height / 2 - point.y) * 0.0022;
+        point.vx *= 0.78;
+        point.vy *= 0.78;
+        const speed = Math.hypot(point.vx, point.vy);
+        if (speed > 14) {
+          point.vx = (point.vx / speed) * 14;
+          point.vy = (point.vy / speed) * 14;
+        }
+        point.x += point.vx;
+        point.y += point.vy;
+      }
+    }
+    const points = [...positions.values()];
+    const minX = Math.min(...points.map((point) => point.x));
+    const maxX = Math.max(...points.map((point) => point.x));
+    const minY = Math.min(...points.map((point) => point.y));
+    const maxY = Math.max(...points.map((point) => point.y));
+    const marginX = 58;
+    const marginY = 46;
+    const scaleX = (width - marginX * 2) / Math.max(1, maxX - minX);
+    const scaleY = (height - marginY * 2) / Math.max(1, maxY - minY);
+    const scale = Math.min(scaleX, scaleY, 1.35);
+    for (const point of positions.values()) {
+      point.x = marginX + (point.x - minX) * scale + (width - marginX * 2 - (maxX - minX) * scale) / 2;
+      point.y = marginY + (point.y - minY) * scale + (height - marginY * 2 - (maxY - minY) * scale) / 2;
+    }
+    return positions;
+  }
+
+  function selectGraphNode(nodeId) {
+    const node = graphData?.nodes.find((item) => item.id === nodeId);
+    if (!node) return;
+    const connected = new Set([nodeId]);
+    for (const edge of graphData.edges || []) {
+      if (edge.source === nodeId) connected.add(edge.target);
+      if (edge.target === nodeId) connected.add(edge.source);
+    }
+    const svg = graphCanvas.querySelector("svg");
+    if (svg) {
+      svg.querySelectorAll(".graph-node").forEach((element) => {
+        const id = element.getAttribute("data-id");
+        element.classList.toggle("selected", id === nodeId);
+        element.classList.toggle("dim", !connected.has(id));
+        element.classList.toggle("highlight", connected.has(id) && id !== nodeId);
+      });
+      svg.querySelectorAll(".graph-edge").forEach((element) => {
+        const highlight = element.getAttribute("data-source") === nodeId || element.getAttribute("data-target") === nodeId;
+        element.classList.toggle("highlight", highlight);
+        element.classList.toggle("dim", !highlight);
+      });
+    }
+    renderGraphDetail(node);
+  }
+
+  function renderGraphDetail(node) {
+    graphDetail.replaceChildren();
+    const typeLabel =
+      node.type === "topic"
+        ? l("研究主题", "Research topic")
+        : node.type === "paper"
+          ? l("论文", "Paper")
+          : l("作者", "Author");
+    const badge = make("div", { className: "detail-type" }, [
+      make("span", { className: "legend-dot", style: { background: node.color || "#94a3b8" } }),
+      make("span", { text: typeLabel }),
+    ]);
+    graphDetail.append(badge, make("h4", { text: node.label || node.id }));
+    const meta = node.meta || {};
+    const list = make("dl", { className: "detail-list" });
+    const addRow = (label, value) => {
+      if (value === undefined || value === null || value === "" || (Array.isArray(value) && !value.length)) return;
+      list.append(
+        make("div", { className: "detail-row" }, [
+          make("dt", { text: label }),
+          make("dd", { text: Array.isArray(value) ? value.join(" · ") : String(value) }),
+        ]),
+      );
+    };
+    if (node.type === "topic") {
+      addRow(l("论文数量", "Papers"), meta.paperCount);
+      addRow(l("主题热度", "Heat"), meta.hotness);
+      addRow(l("主题影响", "Influence"), meta.influence);
+      addRow(l("关键词", "Keywords"), meta.keywords);
+    } else if (node.type === "paper") {
+      addRow(l("主题", "Topic"), meta.topicName);
+      addRow(l("年份", "Year"), meta.year);
+      addRow(l("引用", "Citations"), meta.citations);
+      addRow(l("期刊/会议", "Venue"), meta.venue);
+    } else {
+      addRow(l("入选论文", "Selected papers"), meta.papers);
+      addRow(l("累计引用", "Citations"), meta.citations);
+    }
+    graphDetail.append(list);
+    if (node.type === "paper" && isHttpUrl(meta.url)) {
+      const link = make("a", {
+        className: "lit-button primary full",
+        attrs: { href: meta.url, target: "_blank", rel: "noopener noreferrer" },
+      });
+      link.append(icon("external", 15), make("span", { text: l("打开论文来源", "Open paper source") }));
+      graphDetail.append(link);
+    }
+  }
+
+  function renderGraph() {
+    graphCanvas.replaceChildren();
+    if (!graphData) {
+      graphCanvas.append(emptyState(l("暂无图谱数据", "No graph data"), l("输入主题或关键词开始探索。", "Choose a topic or query to explore.")));
+      return;
+    }
+    const { nodes = [], edges = [] } = graphData;
+    if (!nodes.length) {
+      graphCanvas.append(emptyState(l("没有匹配的图谱节点", "No matching graph nodes"), l("尝试换一个关键词或选择其他主题。", "Try another keyword or topic.")));
+      renderGraphPlaceholder();
+      return;
+    }
+    const width = 860;
+    const height = 520;
+    const positions = layoutGraph(nodes, edges, width, height);
+    const svg = svgNode("svg", {
+      viewBox: `0 0 ${width} ${height}`,
+      class: "graph-svg",
+      role: "img",
+      "aria-label": l("主题、论文和作者关系图", "Topic, paper and author relation graph"),
+    });
+    const edgeLayer = svgNode("g", { class: "graph-edges" });
+    for (const edge of edges) {
+      const source = positions.get(edge.source);
+      const target = positions.get(edge.target);
+      if (!source || !target) continue;
+      const line = svgNode("line", {
+        x1: source.x,
+        y1: source.y,
+        x2: target.x,
+        y2: target.y,
+        class: `graph-edge edge-${edge.type || "default"}`,
+        "data-source": edge.source,
+        "data-target": edge.target,
+      });
+      line.append(svgNode("title", {}, edge.label || ""));
+      edgeLayer.append(line);
+    }
+    svg.append(edgeLayer);
+    const nodeLayer = svgNode("g", { class: "graph-nodes" });
+    const typeOrder = { author: 0, paper: 1, topic: 2 };
+    const ordered = [...nodes].sort((a, b) => (typeOrder[a.type] ?? 0) - (typeOrder[b.type] ?? 0));
+    for (const node of ordered) {
+      const point = positions.get(node.id);
+      if (!point) continue;
+      const radius = node.type === "topic" ? 13 : node.type === "paper" ? 7.5 : 5;
+      const group = svgNode("g", {
+        class: `graph-node node-${node.type}`,
+        "data-id": node.id,
+        transform: `translate(${point.x.toFixed(2)} ${point.y.toFixed(2)})`,
+        tabindex: "0",
+        role: "button",
+        "aria-label": `${node.type}: ${node.label}`,
+      });
+      group.append(
+        svgNode("circle", {
+          r: radius,
+          fill: node.color || "#94a3b8",
+          stroke: "var(--card, #ffffff)",
+          "stroke-width": node.type === "topic" ? 2.5 : 1.8,
+        }),
+      );
+      const labelText = node.type === "topic" ? node.label : node.shortLabel || node.label;
+      const label = svgNode(
+        "text",
+        {
+          x: node.type === "topic" ? 0 : radius + 5,
+          y: node.type === "topic" ? radius + 17 : 3.5,
+          "text-anchor": node.type === "topic" ? "middle" : "start",
+          class: `graph-label label-${node.type}`,
+        },
+        truncate(labelText, node.type === "topic" ? 16 : 30),
+      );
+      group.append(label);
+      const title = svgNode("title", {}, node.label || node.id);
+      group.append(title);
+      group.addEventListener("click", () => selectGraphNode(node.id), { signal: lifecycle });
+      group.addEventListener(
+        "keydown",
+        (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            selectGraphNode(node.id);
+          }
+        },
+        { signal: lifecycle },
+      );
+      nodeLayer.append(group);
+    }
+    svg.append(nodeLayer);
+    graphCanvas.append(svg);
+    graphLegend.replaceChildren(
+      ...[
+        { color: "#FF6B6B", text: l("研究主题", "Topic") },
+        { color: "#4ECDC4", text: l("论文", "Paper") },
+        { color: "#94a3b8", text: l("作者", "Author") },
+      ].map((item) =>
+        make("span", { className: "legend-inline" }, [
+          make("span", { className: "legend-dot", style: { background: item.color } }),
+          make("span", { text: item.text }),
+        ]),
+      ),
+    );
+    const stats = graphData.stats || {};
+    const statStrip = make("div", { className: "graph-stat-strip" }, [
+      make("span", { text: l(`${stats.nodes || nodes.length} 个节点`, `${stats.nodes || nodes.length} nodes`) }),
+      make("span", { text: l(`${stats.edges || edges.length} 条关系`, `${stats.edges || edges.length} edges`) }),
+    ]);
+    graphLegend.append(statStrip);
+    renderGraphPlaceholder();
+  }
+
+  async function runGraph() {
+    if (graphLoading) return;
+    graphLoading = true;
+    graphSubmit.disabled = true;
+    graphCanvas.replaceChildren(loadingCards(1));
+    const topicRaw = graphTopicSelect.value;
+    const payload = {
+      query: graphQueryInput.value.trim(),
+      topic_id: topicRaw === "" ? null : Number(topicRaw),
+      limit: 36,
+    };
+    try {
+      const data = await context.callBackend("graph_explore", payload);
+      if (!active()) return;
+      graphData = data;
+      renderGraph();
+    } catch (error) {
+      if (!active()) return;
+      graphCanvas.replaceChildren(
+        make("div", { className: "banner error" }, [
+          icon("warning", 18),
+          make("div", { className: "banner-copy" }, [
+            make("strong", { text: l("图谱加载失败", "Could not load graph") }),
+            make("span", { text: truncate(error?.message || String(error), 220) }),
+          ]),
+          refreshButton(l("重试", "Retry"), () => void runGraph(), lifecycle),
+        ]),
+      );
+    } finally {
+      if (active()) {
+        graphLoading = false;
+        graphSubmit.disabled = false;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Survey studio
+  // ---------------------------------------------------------------------------
+  const surveyPanel = panelMap.get("survey");
+  const surveyHead = make("div", { className: "section-head" }, [
+    make("div", {}, [
+      make("h3", { text: l("综述工作台", "Survey studio") }),
+      make("p", {
+        text: l(
+          "检索代表论文作为证据，再调用大模型生成结构化综述。未配置 LLM 时会返回可复制的证据草稿。",
+          "Retrieve representative papers as evidence, then call the LLM to draft a structured survey. Without an LLM key, an evidence draft is returned.",
+        ),
+      }),
+    ]),
+  ]);
+  const surveyLayout = make("div", { className: "survey-layout" });
+  const surveyFormCard = make("div", { className: "surface-card" });
+  const surveyForm = make("form", { className: "survey-form" });
+  const surveyStatus = make("div", { className: "survey-status" });
+  const topicField = make("label", { className: "field" }, [
+    make("span", { text: l("研究主题", "Research topic") }),
+    make("input", {
+      className: "lit-input",
+      attrs: {
+        name: "topic",
+        type: "text",
+        maxlength: "300",
+        required: true,
+        placeholder: l("例如：图神经网络在推荐系统中的应用", "e.g. Graph neural networks for recommendation"),
+      },
+    }),
+  ]);
+  const styleField = make("label", { className: "field" }, [
+    make("span", { text: l("综述风格", "Survey style") }),
+    make("select", { className: "lit-select", attrs: { name: "style" } }, [
+      make("option", { text: l("综合综述", "Comprehensive"), attrs: { value: "comprehensive" } }),
+      make("option", { text: l("研究进展", "Research progress"), attrs: { value: "progress" } }),
+      make("option", { text: l("方法对比", "Method comparison"), attrs: { value: "comparison" } }),
+      make("option", { text: l("未来趋势", "Future trends"), attrs: { value: "trends" } }),
+    ]),
+  ]);
+  const countField = make("label", { className: "field" }, [
+    make("span", { text: l("证据篇数", "Evidence papers") }),
+    make("select", { className: "lit-select", attrs: { name: "k" } }, [
+      make("option", { text: "5", attrs: { value: "5" } }),
+      make("option", { text: "8", attrs: { value: "8" } }),
+      make("option", { text: "12", attrs: { value: "12" } }),
+      make("option", { text: "15", attrs: { value: "15" } }),
+    ]),
+  ]);
+  countField.querySelector("select").value = "8";
+  const focusField = make("label", { className: "field span-2" }, [
+    make("span", { text: l("重点关注（可选）", "Focus (optional)") }),
+    make("textarea", {
+      className: "lit-textarea",
+      attrs: {
+        name: "focus",
+        rows: "3",
+        maxlength: "1000",
+        placeholder: l("例如：重点比较 2023 年后的方法、数据集与局限性", "e.g. Compare recent methods, datasets and limitations"),
+      },
+    }),
+  ]);
+  const formActions = make("div", { className: "form-actions span-2" });
+  const surveySubmit = make("button", {
+    className: "lit-button primary",
+    attrs: { type: "submit" },
+  });
+  surveySubmit.append(icon("sparkles", 16), make("span", { text: l("生成综述草稿", "Generate survey draft") }));
+  formActions.append(surveySubmit);
+  surveyForm.append(topicField, styleField, countField, focusField, formActions);
+  surveyFormCard.append(surveyForm);
+  const historyCard = make("aside", { className: "surface-card history-card" });
+  const historyHead = make("div", { className: "history-head" }, [
+    make("div", {}, [
+      make("h4", { text: l("综述记录", "Survey history") }),
+      make("p", { text: l("保存在 PostgreSQL 中", "Stored in PostgreSQL") }),
+    ]),
+  ]);
+  const historyRefresh = refreshButton(l("刷新", "Refresh"), () => void loadHistory(true), lifecycle);
+  historyRefresh.classList.add("compact");
+  historyHead.append(historyRefresh);
+  const historyList = make("div", { className: "history-list" });
+  historyCard.append(historyHead, historyList);
+  surveyLayout.append(surveyFormCard, historyCard);
+  const surveyResult = make("div", { className: "survey-result", attrs: { hidden: true } });
+  surveyPanel.append(surveyHead, surveyLayout, surveyResult);
+
+  function renderSurveyStatus() {
+    surveyStatus.replaceChildren();
+    if (!overview) return;
+    const llmReady = Boolean(overview.llm?.configured);
+    surveyStatus.append(
+      make("span", {
+        className: `status-chip ${llmReady ? "good" : "muted"}`,
+        text: llmReady
+          ? l(`模型：${overview.llm.model}`, `Model: ${overview.llm.model}`)
+          : l("未配置 LLM，生成证据草稿", "No LLM configured; evidence drafts only"),
+      }),
+    );
+  }
+  surveyForm.prepend(surveyStatus);
+  surveyForm.addEventListener(
+    "submit",
+    (event) => {
+      event.preventDefault();
+      void runSurvey();
+    },
+    { signal: lifecycle },
+  );
+
+  async function runSurvey() {
+    if (surveyLoading) return;
+    const formData = new FormData(surveyForm);
+    const topic = String(formData.get("topic") || "").trim();
+    if (!topic) {
+      surveyForm.querySelector('[name="topic"]').focus();
+      return;
+    }
+    surveyLoading = true;
+    surveySubmit.disabled = true;
+    surveySubmit.lastElementChild.textContent = l("正在生成…", "Generating…");
+    surveySubmit.firstElementChild.classList.add("spin");
+    surveyResult.hidden = false;
+    surveyResult.replaceChildren(
+      make("div", { className: "survey-loading", attrs: { role: "status" } }, [
+        make("span", { className: "loading-dot" }),
+        make("div", {}, [
+          make("strong", { text: l("正在检索证据并生成综述", "Retrieving evidence and drafting the survey") }),
+          make("p", {
+            text: l(
+              "大模型调用可能需要十几秒，请保持页面打开。",
+              "The LLM call may take a few seconds; keep this page open.",
+            ),
+          }),
+        ]),
+      ]),
+    );
+    try {
+      const data = await context.callBackend("generate_survey", {
+        topic,
+        k: Number(formData.get("k") || 8),
+        style: String(formData.get("style") || "comprehensive"),
+        focus: String(formData.get("focus") || ""),
+      });
+      if (!active()) return;
+      currentSurvey = data;
+      renderSurveyResult(data);
+      void loadHistory(true);
+    } catch (error) {
+      if (!active()) return;
+      surveyResult.replaceChildren(
+        make("div", { className: "banner error" }, [
+          icon("warning", 18),
+          make("div", { className: "banner-copy" }, [
+            make("strong", { text: l("综述生成失败", "Survey generation failed") }),
+            make("span", { text: truncate(error?.message || String(error), 240) }),
+          ]),
+        ]),
+      );
+    } finally {
+      if (active()) {
+        surveyLoading = false;
+        surveySubmit.disabled = false;
+        surveySubmit.lastElementChild.textContent = l("生成综述草稿", "Generate survey draft");
+        surveySubmit.firstElementChild.classList.remove("spin");
+      }
+    }
+  }
+
+  function renderSurveyResult(data) {
+    surveyResult.hidden = false;
+    surveyResult.replaceChildren();
+    const header = make("div", { className: "result-head" });
+    const titleWrap = make("div", {}, [
+      make("span", { className: "eyebrow", text: l("综述草稿", "Survey draft") }),
+      make("h3", { text: data.topic || l("未命名主题", "Untitled topic") }),
+    ]);
+    const badges = make("div", { className: "mini-badges" }, [
+      make("span", {
+        className: `pill ${data.dryRun ? "warn" : "good"}`,
+        text: data.dryRun ? l("证据草稿", "Evidence draft") : l("LLM 生成", "LLM generated"),
+      }),
+      data.model ? make("span", { className: "mini-badge", text: data.model }) : null,
+      data.saved ? make("span", { className: "mini-badge", text: l("已保存", "Saved") }) : null,
+    ]);
+    header.append(titleWrap, badges);
+    surveyResult.append(header);
+    if (data.error) {
+      surveyResult.append(
+        make("div", { className: "banner warn" }, [
+          icon("warning", 17),
+          make("div", { className: "banner-copy" }, [
+            make("strong", { text: l("已降级为证据草稿", "Fell back to an evidence draft") }),
+            make("span", { text: truncate(data.error, 240) }),
+          ]),
+        ]),
+      );
+    }
+    const actionRow = make("div", { className: "result-actions" });
+    const copyMarkdown = make("button", { className: "lit-button", attrs: { type: "button" } });
+    copyMarkdown.append(icon("copy", 15), make("span", { text: l("复制 Markdown", "Copy Markdown") }));
+    copyMarkdown.addEventListener(
+      "click",
+      async () => {
+        try {
+          await navigator.clipboard.writeText(data.draftMarkdown || "");
+          copyMarkdown.lastElementChild.textContent = l("已复制", "Copied");
+          window.setTimeout(() => {
+            if (active()) copyMarkdown.lastElementChild.textContent = l("复制 Markdown", "Copy Markdown");
+          }, 1600);
+        } catch {
+          copyMarkdown.lastElementChild.textContent = l("复制失败", "Copy failed");
+        }
+      },
+      { signal: lifecycle },
+    );
+    actionRow.append(copyMarkdown);
+    surveyResult.append(actionRow);
+
+    const documentCard = make("article", { className: "markdown-card" });
+    const markdownBody = make("div", { className: "markdown-body" });
+    renderMarkdown(markdownBody, data.draftMarkdown || "");
+    documentCard.append(markdownBody);
+    surveyResult.append(documentCard);
+
+    const papers = data.papers || [];
+    if (papers.length) {
+      const evidenceSection = make("section", { className: "evidence-section" });
+      evidenceSection.append(
+        make("div", { className: "evidence-head" }, [
+          make("h4", { text: l("代表文献证据", "Representative paper evidence") }),
+          make("span", { className: "mini-badge", text: l(`${papers.length} 篇`, `${papers.length} papers`) }),
+        ]),
+      );
+      const grid = make("div", { className: "evidence-grid" });
+      for (const row of papers) {
+        const card = make("article", { className: "evidence-card" });
+        const top = make("div", { className: "evidence-top" }, [
+          make("span", { className: "ref-badge", text: row.refId || "S" }),
+          make("span", { className: "evidence-year", text: row.year || "—" }),
+        ]);
+        const title = isHttpUrl(row.url)
+          ? make("a", {
+              className: "evidence-title",
+              text: row.title || l("未命名论文", "Untitled paper"),
+              attrs: { href: row.url, target: "_blank", rel: "noopener noreferrer" },
+            })
+          : make("span", { className: "evidence-title", text: row.title || l("未命名论文", "Untitled paper") });
+        card.append(top, title);
+        const metaParts = [];
+        if (row.authors) metaParts.push(truncate(row.authors, 58));
+        if (row.venue) metaParts.push(row.venue);
+        if (metaParts.length) card.append(make("div", { className: "paper-meta", text: metaParts.join(" · ") }));
+        if (row.abstractSnippet) {
+          card.append(make("p", { className: "evidence-abstract", text: truncate(row.abstractSnippet, 240) }));
+        }
+        grid.append(card);
+      }
+      evidenceSection.append(grid);
+      surveyResult.append(evidenceSection);
+    }
+    if (data.promptForCopy) {
+      const promptDetails = make("details", { className: "data-details" });
+      promptDetails.append(make("summary", { text: l("查看可复用提示词", "View reusable prompt") }));
+      promptDetails.append(make("pre", { className: "prompt-preview", text: data.promptForCopy }));
+      surveyResult.append(promptDetails);
+    }
+  }
+
+  async function loadHistory(force = false) {
+    if (historyLoading) return;
+    if (historyData && !force) {
+      renderHistory();
+      return;
+    }
+    historyLoading = true;
+    historyList.replaceChildren(loadingCards(2));
+    try {
+      const data = await context.callBackend("list_surveys", { limit: 12 });
+      if (!active()) return;
+      historyData = data;
+    } catch (error) {
+      if (!active()) return;
+      historyData = { available: false, items: [], reason: error?.message || String(error) };
+    } finally {
+      if (active()) {
+        historyLoading = false;
+        renderHistory();
+      }
+    }
+  }
+
+  function renderHistory() {
+    historyList.replaceChildren();
+    if (!historyData) return;
+    if (!historyData.available) {
+      historyList.append(
+        make("p", {
+          className: "history-empty",
+          text: l(
+            "PostgreSQL 历史记录暂不可用，综述仍可正常生成。",
+            "PostgreSQL history is unavailable; survey generation still works.",
+          ),
+        }),
+      );
+      return;
+    }
+    const items = historyData.items || [];
+    if (!items.length) {
+      historyList.append(
+        make("p", {
+          className: "history-empty",
+          text: l("还没有保存的综述，生成后会出现在这里。", "No saved surveys yet. Generated drafts will appear here."),
+        }),
+      );
+      return;
+    }
+    for (const item of items) {
+      const button = make("button", { className: "history-item", attrs: { type: "button" } });
+      const first = make("div", { className: "history-item-top" }, [
+        make("strong", { text: item.topic }),
+        make("span", {
+          className: `pill ${item.dryRun ? "warn" : "good"}`,
+          text: item.dryRun ? l("证据", "Draft") : l("LLM", "LLM"),
+        }),
+      ]);
+      const when = item.createdAt ? new Date(item.createdAt).toLocaleString(zh ? "zh-CN" : "en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+      button.append(
+        first,
+        make("span", { className: "history-preview", text: truncate(item.preview, 88) }),
+        make("span", { className: "history-meta", text: `${when} · ${item.model || "—"}` }),
+      );
+      button.addEventListener(
+        "click",
+        async () => {
+          button.disabled = true;
+          try {
+            const data = await context.callBackend("get_survey", { id: item.id });
+            if (!active()) return;
+            currentSurvey = data;
+            renderSurveyResult(data);
+            surveyResult.scrollIntoView({ behavior: "smooth", block: "start" });
+          } catch (error) {
+            if (!active()) return;
+            historyList.prepend(
+              make("div", { className: "banner error" }, [
+                icon("warning", 16),
+                make("div", { className: "banner-copy" }, [make("span", { text: truncate(error?.message || String(error), 180) })]),
+              ]),
+            );
+          } finally {
+            if (active()) button.disabled = false;
+          }
+        },
+        { signal: lifecycle },
+      );
+      historyList.append(button);
+    }
+  }
+
+  const onHostAbort = () => internalController.abort();
+  if (context.signal) {
+    if (context.signal.aborted) internalController.abort();
+    else context.signal.addEventListener("abort", onHostAbort, { once: true });
+  }
+
+  void selectTab("search");
+  void loadOverview();
+
+  return {
+    dispose() {
+      disposed = true;
+      internalController.abort();
+      context.signal?.removeEventListener("abort", onHostAbort);
+      root.replaceChildren();
+    },
+  };
+}

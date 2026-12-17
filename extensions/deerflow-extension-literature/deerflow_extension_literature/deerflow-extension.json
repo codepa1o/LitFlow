@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "research.literature",
+  "category": "knowledge",
+  "icon": "book-open",
+  "locales": {
+    "zh-CN": {
+      "title": "LitFlow 文献知识图谱",
+      "description": "LitFlow：在 DeerFlow 中完成主题演化、文献检索、知识图谱探索与证据化综述，并让 Agent 直接调用文献工具。",
+      "usage": [
+        {
+          "title": "打开文献工作台",
+          "description": "从左侧导航的“能力中心”下方进入，在统一 Workspace 内使用全部功能。"
+        },
+        {
+          "title": "在对话中调用",
+          "description": "直接要求 Agent 检索论文、查看主题演化或生成带证据的综述草稿。"
+        }
+      ]
+    },
+    "en-US": {
+      "title": "LitFlow — Literature Knowledge Graph",
+      "description": "LitFlow: explore topic evolution, paper search, knowledge graphs and evidence-grounded survey drafts inside DeerFlow, with agent tools.",
+      "usage": [
+        {
+          "title": "Open the workbench",
+          "description": "Use the entry below Capability Center in the workspace sidebar."
+        },
+        {
+          "title": "Use from chat",
+          "description": "Ask the agent to search papers, inspect topic trends or draft a survey with citations."
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,72 @@
+plugins {
+    id 'java'
+    id 'application'
+}
+
+group = 'com.literature'
+version = '1.0.0'
+sourceCompatibility = '11'
+
+sourceSets {
+    main {
+        java {
+            srcDirs = ['src']
+        }
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // Neo4j Driver
+    implementation 'org.neo4j.driver:neo4j-java-driver:5.15.0'
+
+    // Logging
+    implementation 'org.slf4j:slf4j-api:2.0.9'
+    implementation 'ch.qos.logback:logback-classic:1.4.11'
+
+    // Deeplearning4j (for embeddings)
+    implementation 'org.deeplearning4j:deeplearning4j-core:1.0.0-M2.1'
+    implementation 'org.nd4j:nd4j-native-platform:1.0.0-M2.1'
+
+    // CSV Processing
+    implementation 'com.opencsv:opencsv:5.8'
+
+    // JSON Processing
+    implementation 'com.alibaba:fastjson:2.0.42'
+
+    // HTTP Client
+    implementation 'org.apache.httpcomponents.client5:httpclient5:5.2.1'
+
+    // XML Processing
+    implementation 'org.dom4j:dom4j:2.1.4'
+    implementation 'jaxen:jaxen:2.0.0'
+
+    // Testing
+    testImplementation 'org.junit.jupiter:junit-jupiter-api:5.9.2'
+    testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine:5.9.2'
+}
+
+application {
+    mainClass = 'com.literature.dataset.KnowledgeGraphBuilder'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}
+
+// 创建可执行JAR
+jar {
+    manifest {
+        attributes(
+                'Main-Class': 'com.literature.dataset.KnowledgeGraphBuilder'
+        )
+    }
+    // 打包所有依赖
+    from {
+        configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) }
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}

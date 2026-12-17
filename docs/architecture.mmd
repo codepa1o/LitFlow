@@ -1,0 +1,35 @@
+%%{init: {'theme': 'base', 'themeVariables': { 'primaryColor': '#e8f4fc', 'primaryTextColor': '#1a1a2e', 'primaryBorderColor': '#4a90d9', 'lineColor': '#4a90d9', 'secondaryColor': '#f0f7ff', 'tertiaryColor': '#fff'}}}%%
+flowchart TB
+  subgraph FE["前端交互层（Web 界面）"]
+    A1[主题检索入口]
+    A2[图谱可视化展示]
+    A3[自动综述生成与导出]
+  end
+
+  subgraph BE["后端服务层（API 接口）"]
+    B1[文献检索服务]
+    B2[主题图谱服务]
+    B3[综述生成调度服务]
+  end
+
+  subgraph CA["核心算法层"]
+    C1["文本预处理模块<br/>清洗 / 分词 / 向量化"]
+    C2["主题建模模块<br/>BERTopic / LDA"]
+    C3["语义向量与检索模块<br/>Sentence-BERT"]
+    C4["自动综述生成模块（LLM）"]
+  end
+
+  subgraph DS["数据与存储层"]
+    D1["文献数据集<br/>CSV / JSON"]
+    D2["知识图谱库<br/>Neo4j"]
+    D3["向量索引库<br/>FAISS"]
+  end
+
+  subgraph SRC["数据源层"]
+    S1["arXiv / Semantic Scholar / DBLP / ACL Anthology"]
+  end
+
+  FE --> BE
+  BE --> CA
+  CA --> DS
+  DS --> SRC
