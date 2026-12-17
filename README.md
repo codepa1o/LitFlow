@@ -12,6 +12,23 @@
 `literature-service`、`deerflow-extension-literature` 与扩展命名空间
 `research.literature` 保持不变。
 
+## 仓库结构
+
+- `literature-service/`：当前 FastAPI 文献领域服务（Docker 构建源）
+- `extensions/deerflow-extension-literature/`：DeerFlow 工作台扩展
+- `docker-compose.yml`、`.env.example`、`llm_config.properties.example`：启动与配置模板
+- `src/`、`pom.xml`、`search.html`：遗留 Java 实现（仅回滚对照，按 Maven 构建）
+- `tools/`、`scripts/`：数据集清洗、导入与维护脚本
+- `docs/`：架构说明、论文、开题报告与集成文档
+- `data/`：仅跟踪当前服务与遗留 Java 直接加载的最小运行数据
+
+以下内容属于生成或临时产物，已从版本控制排除：
+
+- `output/`、根目录 `topic_summary.json` / `topic_kg_*.csv` / `topic_evolution.csv`
+- `data/word_vectors/`（约 4.5GB 原始 GloVe，本地放置或由脚本重新生成）
+- `data/datasets/author_*`、`data/evolution/*.html`、缓存与备份 CSV
+- `target/`、`literature-service/.venv/`、日志、`.env` 与 `llm_config.properties`
+
 ---
 
 # 文献数据集说明（原始来源 · 清洗流程 · 字段）

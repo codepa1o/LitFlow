@@ -72,6 +72,28 @@ data/llm_config.properties
 ### 大体积词向量原始文件（运行时由 data/processed/glove_subset.npz 提供） ###
 data/word_vectors/
 
+### 运行数据：仅保留直接加载的最小集合，其余均视为生成产物 ###
+data/datasets/*
+!data/datasets/papers_dataset.json
+data/processed/*
+!data/processed/paper_topic.csv
+!data/processed/topics.csv
+!data/processed/glove_subset.npz
+!data/processed/paper_vectors.ser
+!data/processed/topic_model.ser
+!data/processed/statistics.json
+data/evolution/*
+!data/evolution/topic_evolution.csv
+data/graph
+data/raw
+
+### 生成的图谱/主题导出产物 ###
+/output/
+/topic_summary.json
+/topic_evolution.csv
+/topic_kg_nodes.csv
+/topic_kg_edges.csv
+
 ### 数据备份与临时测试产物 ###
 *.bak
 *.before_*
@@ -88,3 +110,10 @@ node_modules/
 _template_extract/
 _docx_extract_temp.txt
 _template.zip
+/extract_docx_prep_section.py
+/build.gradle
+docs/_grep_console.txt
+docs/_template_all_paras.txt
+docs/data_dictionary_refetched_test.csv
+tools/_*.py
+tools/clean_refetched_test_dataset.py
