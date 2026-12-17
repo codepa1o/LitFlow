@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+
+class RetryHttpClient:
+    """Small synchronous HTTP client with source-friendly retry/backoff."""
+
+    def __init__(
+        self,
+        *,
+        timeout: float = 25.0,
+        max_retries: int = 3,
+        backoff_seconds: float = 1.5,
+        client: httpx.Client | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.timeout = timeout
+        self.max_retries = max(1, max_retries)
+        self.backoff_seconds = max(0.0, backoff_seconds)
+        self._owns_client = client is None
+        self.client = client or httpx.Client(
+            timeout=timeout,
+            transport=transport,
+            follow_redirects=True,
+            headers={
+                "User-Agent": "LitFlow/1.0 (academic literature service)",
+                "Accept": "application/json, application/atom+xml, text/xml;q=0.9, */*;q=0.5",
+            },
+        )
+
+    def get(
+        self,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries):
+            try:
+                response = self.client.get(
+                    url,
+                    params=params,
+                    headers=headers,
+                    timeout=self.timeout,
+                )
+                if response.status_code == 429 or 500 <= response.status_code < 600:
+                    retry_after = response.headers.get("Retry-After")
+                    wait = self.backoff_seconds * (2**attempt)
+                    if retry_after:
+                        try:
+                            wait = max(wait, float(retry_after))
+                        except ValueError:
+                            pass
+                    logger.warning(
+                        "HTTP %s from %s (attempt %s/%s), retrying in %.1fs",
+                        response.status_code,
+                        url,
+                        attempt + 1,
+                        self.max_retries,
+                        wait,
+                    )
+                    if attempt + 1 < self.max_retries:
+                        time.sleep(min(wait, 30.0))
+                        continue
+                response.raise_for_status()
+                return response
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt + 1 < self.max_retries:
+                    time.sleep(min(self.backoff_seconds * (2**attempt), 30.0))
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError(f"HTTP request failed: {url}?{urlencode(params or {})}")
+
+    def close(self) -> None:
+        if self._owns_client:
+            self.client.close()

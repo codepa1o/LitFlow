@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -12,9 +12,12 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .config import Settings, get_settings
+from .database import LiteratureRepository
 from .dataset import LiteratureDataset
 from .graph import GraphStore
 from .history import HistoryStore
+from .ingestion.sources import SOURCE_REGISTRY
+from .processing.exports import export_all
 from .survey import LlmConfig, generate_survey, load_llm_config
 
 logging.basicConfig(
@@ -43,11 +46,88 @@ class SurveyRequest(BaseModel):
     save: bool = True
 
 
+class IngestRunRequest(BaseModel):
+    sources: list[str] = Field(default_factory=list, max_length=10)
+    queries: list[str] = Field(default_factory=list, max_length=30)
+    per_query_limit: int = Field(default=5, ge=1, le=100)
+    max_results: int = Field(default=40, ge=1, le=500)
+
+
+async def _load_dataset_from_repository(
+    app: FastAPI,
+    settings: Settings,
+    repository: LiteratureRepository,
+    *,
+    force_graph: bool = False,
+) -> LiteratureDataset:
+    snapshot = await asyncio.to_thread(repository.load_snapshot)
+    dataset = await asyncio.to_thread(LiteratureDataset, settings, snapshot)
+    new_graph = GraphStore(settings, dataset)
+    synced = await asyncio.to_thread(new_graph.connect_and_sync, force_graph)
+    old_graph: GraphStore | None = getattr(app.state, "graph", None)
+    app.state.dataset = dataset
+    if synced:
+        if old_graph is not None:
+            await asyncio.to_thread(old_graph.close)
+        app.state.graph = new_graph
+    elif old_graph is not None and old_graph.ready:
+        await asyncio.to_thread(new_graph.close)
+        old_graph.dataset = dataset
+        app.state.graph = old_graph
+        logger.warning(
+            "Graph sync failed during reload; keeping existing graph connection: %s",
+            new_graph.last_error,
+        )
+    else:
+        if old_graph is not None:
+            await asyncio.to_thread(old_graph.close)
+        app.state.graph = new_graph
+    app.state.revision = await asyncio.to_thread(repository.get_revision)
+    return dataset
+
+
+async def _dataset_refresh_loop(app: FastAPI) -> None:
+    settings = get_settings()
+    repository: LiteratureRepository = app.state.repo
+    while True:
+        await asyncio.sleep(max(2.0, settings.dataset_refresh_seconds))
+        if not repository.available:
+            continue
+        try:
+            revision = await asyncio.to_thread(repository.get_revision)
+            if revision == getattr(app.state, "revision", 0):
+                continue
+            async with app.state.refresh_lock:
+                revision = await asyncio.to_thread(repository.get_revision)
+                if revision == getattr(app.state, "revision", 0):
+                    continue
+                logger.info("Dataset revision changed (%s), reloading from PostgreSQL", revision)
+                await _load_dataset_from_repository(app, settings, repository)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Dataset refresh failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    logger.info("Loading literature dataset from %s", settings.data_dir)
-    dataset = await asyncio.to_thread(LiteratureDataset, settings)
+    repository = LiteratureRepository(settings.database_url)
+    if repository.database_url:
+        await asyncio.to_thread(repository.ensure_schema)
+    if repository.available and await asyncio.to_thread(repository.count_papers) == 0:
+        if settings.papers_path.is_file():
+            seed_dataset = await asyncio.to_thread(LiteratureDataset, settings)
+            await asyncio.to_thread(repository.seed_from_dataset, seed_dataset)
+            await asyncio.to_thread(repository.update_topics_and_evolution, seed_dataset)
+            logger.info("Seeded PostgreSQL from %s", settings.papers_path)
+    if repository.available and await asyncio.to_thread(repository.count_papers) > 0:
+        logger.info("Loading literature dataset from PostgreSQL")
+        snapshot = await asyncio.to_thread(repository.load_snapshot)
+        dataset = await asyncio.to_thread(LiteratureDataset, settings, snapshot)
+    else:
+        logger.info("Loading literature dataset from %s", settings.data_dir)
+        dataset = await asyncio.to_thread(LiteratureDataset, settings)
     graph = GraphStore(settings, dataset)
     await asyncio.to_thread(graph.connect_and_sync)
     llm = load_llm_config(settings)
@@ -59,16 +139,27 @@ async def lifespan(app: FastAPI):
     app.state.graph = graph
     app.state.llm = llm
     app.state.history = history
+    app.state.repo = repository
+    app.state.revision = await asyncio.to_thread(repository.get_revision) if repository.available else 0
+    app.state.refresh_lock = asyncio.Lock()
+    refresh_task: asyncio.Task | None = None
+    if repository.available and settings.dataset_refresh_seconds > 0:
+        refresh_task = asyncio.create_task(_dataset_refresh_loop(app))
     logger.info(
-        "Literature service ready: papers=%s graph=%s llm=%s history=%s",
+        "Literature service ready: papers=%s graph=%s llm=%s history=%s storage=%s",
         len(dataset.papers),
         graph.ready,
         llm.configured,
         history.available,
+        "postgres" if repository.available else "files",
     )
     try:
         yield
     finally:
+        if refresh_task is not None:
+            refresh_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await refresh_task
         await asyncio.to_thread(graph.close)
 
 
@@ -135,6 +226,7 @@ async def root() -> dict[str, Any]:
 @app.get("/health")
 async def health(request: Request) -> dict[str, Any]:
     dataset, graph, llm, history = _state(request)
+    repository: LiteratureRepository = request.app.state.repo
     return {
         "status": "ok",
         "service": "litflow-api",
@@ -143,6 +235,8 @@ async def health(request: Request) -> dict[str, Any]:
         "graphReady": graph.ready,
         "historyReady": history.available,
         "llmConfigured": llm.configured,
+        "storage": "postgres" if repository.available else "files",
+        "revision": getattr(request.app.state, "revision", 0),
     }
 
 
@@ -331,3 +425,152 @@ async def get_survey(request: Request, draft_id: str) -> dict[str, Any]:
     if item is None:
         raise HTTPException(status_code=404, detail="未找到该综述记录")
     return item
+
+
+@app.post("/api/v1/ingest/runs", status_code=202)
+async def create_ingest_run(
+    request: Request,
+    body: IngestRunRequest,
+) -> dict[str, Any]:
+    repository: LiteratureRepository = request.app.state.repo
+    if not repository.available:
+        raise HTTPException(status_code=503, detail="PostgreSQL 数据层未启用")
+    settings = request.app.state.settings
+    sources = body.sources or list(settings.ingest_sources)
+    queries = body.queries or list(settings.ingest_queries)
+    normalized_sources = [item.strip().lower() for item in sources if item.strip()]
+    invalid_sources = [
+        item for item in normalized_sources if item not in SOURCE_REGISTRY
+    ]
+    if invalid_sources:
+        raise HTTPException(
+            status_code=422,
+            detail=f"不支持的数据源: {', '.join(invalid_sources)}",
+        )
+    run_id = await asyncio.to_thread(
+        repository.enqueue_run,
+        kind="ingest",
+        trigger="manual",
+        sources=normalized_sources,
+        queries=queries,
+        params={
+            "per_query_limit": body.per_query_limit,
+            "max_results": body.max_results,
+        },
+    )
+    return {"id": run_id, "status": "queued"}
+
+
+@app.get("/api/v1/ingest/runs")
+async def list_ingest_runs(
+    request: Request,
+    limit: int = Query(default=20, ge=1, le=100),
+) -> dict[str, Any]:
+    repository: LiteratureRepository = request.app.state.repo
+    items = await asyncio.to_thread(repository.list_runs, limit)
+    return {"items": items, "available": repository.available}
+
+
+@app.get("/api/v1/ingest/runs/{run_id}")
+async def get_ingest_run(request: Request, run_id: str) -> dict[str, Any]:
+    repository: LiteratureRepository = request.app.state.repo
+    if not repository.available:
+        raise HTTPException(status_code=503, detail="PostgreSQL 数据层未启用")
+    item = await asyncio.to_thread(repository.get_run, run_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="未找到该采集任务")
+    return item
+
+
+@app.get("/api/v1/ingest/sources")
+async def list_ingest_sources(request: Request) -> dict[str, Any]:
+    repository: LiteratureRepository = request.app.state.repo
+    settings = request.app.state.settings
+    states = await asyncio.to_thread(repository.list_source_states)
+    return {
+        "configured": list(settings.ingest_sources),
+        "available": sorted(SOURCE_REGISTRY),
+        "states": states,
+        "scheduler": {
+            "enabled": settings.ingest_enabled,
+            "schedule": f"{settings.ingest_schedule_hour:02d}:{settings.ingest_schedule_minute:02d}",
+            "timezone": "Asia/Shanghai",
+        },
+    }
+
+
+@app.post("/api/v1/admin/rebuild-index", status_code=202)
+async def rebuild_index(request: Request) -> dict[str, Any]:
+    repository: LiteratureRepository = request.app.state.repo
+    if not repository.available:
+        raise HTTPException(status_code=503, detail="PostgreSQL 数据层未启用")
+    run_id = await asyncio.to_thread(
+        repository.enqueue_run,
+        kind="rebuild_index",
+        trigger="manual",
+        sources=[],
+        queries=[],
+        params={},
+    )
+    return {"id": run_id, "kind": "rebuild_index", "status": "queued"}
+
+
+@app.post("/api/v1/admin/rebuild-graph", status_code=202)
+async def rebuild_graph(request: Request) -> dict[str, Any]:
+    repository: LiteratureRepository = request.app.state.repo
+    if repository.available:
+        run_id = await asyncio.to_thread(
+            repository.enqueue_run,
+            kind="rebuild_graph",
+            trigger="manual",
+            sources=[],
+            queries=[],
+            params={},
+        )
+        return {"id": run_id, "kind": "rebuild_graph", "status": "queued"}
+    settings = request.app.state.settings
+    dataset = request.app.state.dataset
+    new_graph = GraphStore(settings, dataset)
+    ok = await asyncio.to_thread(new_graph.connect_and_sync, True)
+    old_graph: GraphStore = request.app.state.graph
+    await asyncio.to_thread(old_graph.close)
+    request.app.state.graph = new_graph
+    return {"status": "succeeded" if ok else "failed", "error": new_graph.last_error}
+
+
+@app.post("/api/v1/admin/reload")
+async def reload_dataset(request: Request) -> dict[str, Any]:
+    repository: LiteratureRepository = request.app.state.repo
+    if not repository.available:
+        raise HTTPException(status_code=503, detail="PostgreSQL 数据层未启用")
+    settings = request.app.state.settings
+    async with request.app.state.refresh_lock:
+        dataset = await _load_dataset_from_repository(
+            request.app,
+            settings,
+            repository,
+            force_graph=False,
+        )
+    return {
+        "papers": len(dataset.papers),
+        "revision": getattr(request.app.state, "revision", 0),
+    }
+
+
+@app.post("/api/v1/admin/export")
+async def export_dataset(request: Request) -> dict[str, Any]:
+    repository: LiteratureRepository = request.app.state.repo
+    if repository.available:
+        run_id = await asyncio.to_thread(
+            repository.enqueue_run,
+            kind="export",
+            trigger="manual",
+            sources=[],
+            queries=[],
+            params={},
+        )
+        return {"id": run_id, "kind": "export", "status": "queued"}
+    settings = request.app.state.settings
+    dataset = request.app.state.dataset
+    result = await asyncio.to_thread(export_all, dataset, settings.export_dir)
+    return {"status": "succeeded", **result}

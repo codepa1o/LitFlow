@@ -1,14 +1,18 @@
-﻿字段名,数据类型,说明,备注
-摘要,文本,论文摘要全文,缺失时可能为空；部分记录曾用占位文案后经 tools/refetch_abstracts_arxiv.py 补全或清空
-作者,文本,作者列表,常见为分号分隔的多作者
-引用数,整数,被引用次数,不同来源统计口径可能不同
-来源,文本,元数据来源标识,如 arXiv、Semantic Scholar、OpenAlex、CrossRef、PubMed、Zenodo、Figshare 等
-标题,文本,论文标题,
-URL,文本,详情页或全文链接,部分 OpenAlex 记录可能为 No URL available
-年份,整数,发表或出版年份,
-作者组织机构,文本,机构或来源站给出的单位信息,可能为概括性描述
-关键词,文本,关键词或主题标签,字段内可能含英文逗号
-作者关系网,文本,合著或关系相关简讯,依 MultiSourceDatasetBuilder 填充策略
-细分领域(8大主题),文本,映射后的八大中文主题之一,见 README 中主题设计说明
-期刊/会议,文本,期刊名、会议名,
-DOI,文本,数字对象标识符,仅在使用 fix_ai_hardware_papers_dataset_clean 生成的 13 列终稿 CSV 中出现；主文件 12 列时无此列
+字段名,类型,说明,备注
+id,文本,论文唯一标识,数据库主键
+title,文本,论文标题,已清洗控制字符与边缘引号
+abstract,文本,论文摘要,占位摘要会转换为空字符串
+authors,文本,作者列表,分号分隔
+citations,整数,被引用次数,不同数据源口径不同
+source,文本,元数据来源,arXiv/OpenAlex/CrossRef/Semantic Scholar/Zenodo/Figshare/PubMed
+url,文本,论文或详情页链接,
+year,整数,发表年份,
+affiliation,文本,作者或论文机构信息,
+keywords,文本,关键词列表,逗号分隔
+author_relation_notes,文本,作者关系备注,预留字段
+subdomain,文本,8 大主题之一的名称,
+venue,文本,期刊或会议名称,
+doi,文本,规范化 DOI,小写且去除 URL 前缀
+topic_id,整数,主题 ID,0-7
+topic_name,文本,主题名称,
+membership,浮点数,主题隶属度,0-1

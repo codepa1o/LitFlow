@@ -136,52 +136,52 @@ def main():
     # --- Layer 1
     y1 = 0.82
     h1 = 0.14
-    add_layer(ax, m, y1, 1 - 2 * m, h1, "前端交互层（Web 界面）")
+    add_layer(ax, m, y1, 1 - 2 * m, h1, "交互层（DeerFlow Workspace）")
     bx = m + 0.02
     by = y1 + 0.03
     bh = 0.085
-    add_box(ax, bx, by, cw, bh, ["主题检索入口"])
-    add_box(ax, bx + cw + gap, by, cw, bh, ["图谱可视化展示"])
-    add_box(ax, bx + 2 * (cw + gap), by, cw, bh, ["自动综述生成与导出"])
+    add_box(ax, bx, by, cw, bh, ["DeerFlow Workspace"], ["左侧 LitFlow 入口"])
+    add_box(ax, bx + cw + gap, by, cw, bh, ["工作台"], ["检索 / 演化 / 图谱 / 综述"])
+    add_box(ax, bx + 2 * (cw + gap), by, cw, bh, ["Agent 工具"], ["四个文献领域工具"])
 
     y2 = 0.645
     h2 = 0.14
 
-    add_layer(ax, m, y2, 1 - 2 * m, h2, "后端服务层（API 接口）")
+    add_layer(ax, m, y2, 1 - 2 * m, h2, "FastAPI 服务层（litflow-api :8090）")
     by2 = y2 + 0.03
-    add_box(ax, bx, by2, cw, bh, ["文献检索服务"])
-    add_box(ax, bx + cw + gap, by2, cw, bh, ["主题图谱服务"])
-    add_box(ax, bx + 2 * (cw + gap), by2, cw, bh, ["综述生成调度服务"])
+    add_box(ax, bx, by2, cw, bh, ["检索与主题"], ["关键词 / 语义 / 演化"])
+    add_box(ax, bx + cw + gap, by2, cw, bh, ["图谱与热刷新"], ["Neo4j 同步 / revision"])
+    add_box(ax, bx + 2 * (cw + gap), by2, cw, bh, ["综述与管理"], ["LLM / 历史 / 导出"])
 
     y3 = 0.36
     h3 = 0.255
 
-    add_layer(ax, m, y3, 1 - 2 * m, h3, "核心算法层")
+    add_layer(ax, m, y3, 1 - 2 * m, h3, "后台与领域处理层（worker + processing）")
     # y 为矩形底边：数值越大越靠上。先画下方 LLM，再画上方三模块（与用户示意图一致）
     full_w = 1 - 2 * m - 0.04
     ch = 0.09
     y_llm = y3 + 0.04
     h_llm = 0.065
-    add_box(ax, bx, y_llm, full_w, h_llm, ["自动综述生成模块（LLM）"])
+    add_box(ax, bx, y_llm, full_w, h_llm, ["LLM 综述与证据整理  |  作者网络与数据导出"])
     y_three = y_llm + h_llm + 0.02
-    add_box(ax, bx, y_three, cw, ch, ["文本预处理模块"], ["清洗 / 分词 / 向量化"])
-    add_box(ax, bx + cw + gap, y_three, cw, ch, ["主题建模模块"], ["BERTopic / LDA"])
-    add_box(ax, bx + 2 * (cw + gap), y_three, cw, ch, ["语义向量与检索模块"], ["Sentence-BERT"])
+    add_box(ax, bx, y_three, cw, ch, ["多源采集与清洗"], ["7 个开放学术 API"])
+    add_box(ax, bx + cw + gap, y_three, cw, ch, ["主题与调度"], ["关键词分类 / APScheduler"])
+    add_box(ax, bx + 2 * (cw + gap), y_three, cw, ch, ["语义检索索引"], ["TF-IDF + GloVe"])
 
     y4 = 0.195
     h4 = 0.14
 
     add_layer(ax, m, y4, 1 - 2 * m, h4, "数据与存储层")
     by4 = y4 + 0.03
-    add_box(ax, bx, by4, cw, bh, ["文献数据集"], ["CSV / JSON"])
-    add_box(ax, bx + cw + gap, by4, cw, bh, ["知识图谱库"], ["Neo4j"])
-    add_box(ax, bx + 2 * (cw + gap), by4, cw, bh, ["向量索引库"], ["FAISS"])
+    add_box(ax, bx, by4, cw, bh, ["PostgreSQL"], ["论文 / 主题 / 任务 / 综述历史"])
+    add_box(ax, bx + cw + gap, by4, cw, bh, ["Neo4j"], ["Paper / Topic / Author / Venue"])
+    add_box(ax, bx + 2 * (cw + gap), by4, cw, bh, ["文件与产物"], ["data/ 种子与 GloVe；output/ 导出"])
 
     y5 = 0.055
     h5 = 0.115
 
-    add_layer(ax, m, y5, 1 - 2 * m, h5, "数据源层")
-    add_box(ax, bx, y5 + 0.03, full_w, 0.055, ["arXiv / Semantic Scholar / DBLP / ACL Anthology"])
+    add_layer(ax, m, y5, 1 - 2 * m, h5, "外部数据源与大模型")
+    add_box(ax, bx, y5 + 0.03, full_w, 0.055, ["arXiv / OpenAlex / CrossRef / Semantic Scholar / Zenodo / Figshare / PubMed / LLM API"])
 
     # 层间箭头置于最上层，避免被大矩形遮挡
     arrow_v(ax, cx, y1 - 0.008, y2 + h2 + 0.008)

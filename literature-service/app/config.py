@@ -16,6 +16,7 @@ def _env_bool(name: str, default: bool) -> bool:
 class Settings:
     root: Path
     data_dir: Path
+    export_dir: Path
     papers_path: Path
     paper_topics_path: Path
     topics_path: Path
@@ -29,6 +30,14 @@ class Settings:
     database_url: str
     llm_timeout_seconds: float
     cors_origins: tuple[str, ...]
+    dataset_refresh_seconds: float
+    ingest_enabled: bool
+    ingest_schedule_hour: int
+    ingest_schedule_minute: int
+    ingest_sources: tuple[str, ...]
+    ingest_max_results: int
+    ingest_per_query_limit: int
+    ingest_queries: tuple[str, ...]
 
     def topic_evolution_path(self) -> Path:
         return self.evolution_path
@@ -53,6 +62,7 @@ def get_settings() -> Settings:
     return Settings(
         root=root,
         data_dir=data_dir,
+        export_dir=Path(os.getenv("EXPORT_DIR", root / "output")).resolve(),
         papers_path=data_dir / "datasets" / "papers_dataset.json",
         paper_topics_path=data_dir / "processed" / "paper_topic.csv",
         topics_path=data_dir / "processed" / "topics.csv",
@@ -66,4 +76,23 @@ def get_settings() -> Settings:
         database_url=os.getenv("DATABASE_URL", "").strip(),
         llm_timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "25")),
         cors_origins=origins,
+        dataset_refresh_seconds=float(os.getenv("DATASET_REFRESH_SECONDS", "10")),
+        ingest_enabled=_env_bool("INGEST_ENABLED", True),
+        ingest_schedule_hour=int(os.getenv("INGEST_SCHEDULE_HOUR", "3")),
+        ingest_schedule_minute=int(os.getenv("INGEST_SCHEDULE_MINUTE", "0")),
+        ingest_sources=tuple(
+            item.strip().lower()
+            for item in os.getenv(
+                "INGEST_SOURCES",
+                "arxiv,openalex,crossref",
+            ).split(",")
+            if item.strip()
+        ),
+        ingest_max_results=max(1, int(os.getenv("INGEST_MAX_RESULTS", "40"))),
+        ingest_per_query_limit=max(1, int(os.getenv("INGEST_PER_QUERY_LIMIT", "5"))),
+        ingest_queries=tuple(
+            item.strip()
+            for item in os.getenv("INGEST_QUERIES", "").split("|")
+            if item.strip()
+        ),
     )

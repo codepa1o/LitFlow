@@ -7,6 +7,7 @@ import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -64,7 +65,8 @@ STOPWORDS = {
     "unknown",
 }
 
-_QUOTE_RUN = re.compile(r'"+$')
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+_EDGE_QUOTES = "\"'\u201c\u201d\u2018\u2019\u00ab\u00bb"
 _LATIN_TOKEN = re.compile(r"[a-z0-9]+")
 _CJK_RUN = re.compile(r"[\u4e00-\u9fff]+")
 _NON_KEY_CHARS = re.compile(r"[^a-z0-9\u4e00-\u9fff]+")
@@ -73,11 +75,30 @@ _NON_KEY_CHARS = re.compile(r"[^a-z0-9\u4e00-\u9fff]+")
 def clean_text(value: Any) -> str:
     if value is None:
         return ""
-    text = str(value).replace("\u00a0", " ").strip()
-    while text.startswith('"'):
+    text = _CONTROL_CHARS.sub(" ", str(value).replace("\u00a0", " "))
+    text = re.sub(r"\s+", " ", text).strip()
+    while text and text[0] in _EDGE_QUOTES:
         text = text[1:].lstrip()
-    text = _QUOTE_RUN.sub("", text).strip()
-    return re.sub(r"\s+", " ", text).strip()
+    while text and text[-1] in _EDGE_QUOTES:
+        text = text[:-1].rstrip()
+    return text
+
+
+_ABSTRACT_PLACEHOLDERS = {
+    "no abstract available",
+    "abstract not available",
+    "no abstract",
+    "n/a",
+    "na",
+    "none",
+    "null",
+    "unknown",
+}
+
+
+def is_abstract_placeholder(value: Any) -> bool:
+    text = clean_text(value).strip(" .")
+    return not text or text.lower() in _ABSTRACT_PLACEHOLDERS
 
 
 def normalize_key(value: Any) -> str:
@@ -91,6 +112,14 @@ def safe_int(value: Any, default: int | None = None) -> int | None:
         return int(float(str(value).strip().strip('"')))
     except (TypeError, ValueError):
         return default
+
+
+def safe_year(value: Any) -> int | None:
+    year = safe_int(value)
+    if year is None:
+        return None
+    max_year = datetime.now().year + 1
+    return year if 1900 <= year <= max_year else None
 
 
 def safe_float(value: Any, default: float = 0.0) -> float:
@@ -191,6 +220,8 @@ class Paper:
     topic_name: str
     membership: float
     index: int
+    doi: str = ""
+    author_relation_notes: str = ""
 
     def to_public_dict(
         self,
@@ -213,6 +244,7 @@ class Paper:
             "year": self.year,
             "keywords": self.keywords,
             "venue": self.venue,
+            "doi": self.doi,
             "topicId": self.topic_id,
             "topicName": self.topic_name,
             "topicColor": topic_color,
@@ -400,8 +432,13 @@ class SemanticIndex:
 
 
 class LiteratureDataset:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        snapshot: dict[str, Any] | None = None,
+    ) -> None:
         self.settings = settings
+        self._snapshot = snapshot
         self.topics: dict[int, Topic] = {}
         self.papers: list[Paper] = []
         self.evolution: dict[str, Any] = {"years": [], "series": []}
@@ -421,8 +458,16 @@ class LiteratureDataset:
             )
             for topic_id, name, color in TOPIC_SPECS
         }
-        paper_topic_map = self._load_paper_topic_map()
-        raw_papers = self._load_raw_papers()
+        if self._snapshot is not None:
+            paper_topic_map: dict[str, tuple[int, float]] = {}
+            raw_papers = [
+                item
+                for item in (self._snapshot.get("papers") or [])
+                if isinstance(item, dict)
+            ]
+        else:
+            paper_topic_map = self._load_paper_topic_map()
+            raw_papers = self._load_raw_papers()
         for index, raw in enumerate(raw_papers):
             raw_title = str(raw.get("title") or "")
             title = clean_text(raw_title)
@@ -433,7 +478,11 @@ class LiteratureDataset:
             key = normalize_key(title)
             mapped = paper_topic_map.get(key)
             subdomain = clean_text(raw.get("subdomain"))
-            if mapped is not None:
+            if self._snapshot is not None and raw.get("topicId") is not None:
+                parsed_topic = safe_int(raw.get("topicId"), None)
+                topic_id = parsed_topic if parsed_topic is not None else -1
+                membership = safe_float(raw.get("membership"), 1.0)
+            elif mapped is not None:
                 topic_id, membership = mapped
             elif subdomain in TOPIC_BY_NAME:
                 topic_id, _ = TOPIC_BY_NAME[subdomain]
@@ -444,10 +493,12 @@ class LiteratureDataset:
             authors_list = split_authors(raw.get("authors"))
             keywords_list = split_keywords(raw.get("keywords"))
             abstract = clean_text(raw.get("abstract"))
+            if is_abstract_placeholder(abstract):
+                abstract = ""
             if not abstract:
                 self.missing_abstracts += 1
             paper = Paper(
-                id=f"p-{index + 1:04d}",
+                id=clean_text(raw.get("id")) or f"p-{index + 1:04d}",
                 title=title,
                 abstract=abstract,
                 authors="; ".join(authors_list),
@@ -455,7 +506,7 @@ class LiteratureDataset:
                 citations=safe_int(raw.get("citations"), 0) or 0,
                 source=clean_text(raw.get("source")),
                 url=clean_text(raw.get("url")),
-                year=safe_int(raw.get("year")),
+                year=safe_year(raw.get("year")),
                 keywords=", ".join(keywords_list),
                 keywords_list=keywords_list,
                 venue=clean_text(raw.get("venue")),
@@ -465,10 +516,20 @@ class LiteratureDataset:
                 topic_name=topic_name,
                 membership=max(0.0, min(1.0, membership)),
                 index=index,
+                doi=clean_text(raw.get("doi")).lower(),
+                author_relation_notes=clean_text(
+                    raw.get("authorRelationNotes") or raw.get("author_relation_notes")
+                ),
             )
             self.papers.append(paper)
         self._compute_topic_stats()
-        self.evolution = self._load_evolution()
+        snapshot_evolution = (
+            self._snapshot.get("evolution") if self._snapshot is not None else None
+        )
+        if snapshot_evolution and snapshot_evolution.get("years"):
+            self.evolution = snapshot_evolution
+        else:
+            self.evolution = self._load_evolution()
         self.topic_similarity = self._compute_topic_similarity()
         self.semantic = SemanticIndex(self.papers, self.settings.glove_subset_path)
 

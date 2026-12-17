@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import hashlib
+import uuid
 from collections import defaultdict
 from typing import Any
 
@@ -13,6 +14,7 @@ from .dataset import LiteratureDataset, normalize_key
 logger = logging.getLogger(__name__)
 
 SOURCE = "python-service"
+GRAPH_SCHEMA_VERSION = "2"
 
 
 class GraphStore:
@@ -23,7 +25,7 @@ class GraphStore:
         self.ready = False
         self.last_error = ""
 
-    def connect_and_sync(self) -> bool:
+    def connect_and_sync(self, force: bool = False) -> bool:
         if not self.settings.neo4j_enabled:
             self.ready = False
             return False
@@ -36,7 +38,7 @@ class GraphStore:
             driver.verify_connectivity()
             self.driver = driver
             self._ensure_schema()
-            self._sync_dataset()
+            self._sync_dataset(force=force)
             self.ready = True
             self.last_error = ""
             logger.info("Neo4j graph synchronized (%s papers)", len(self.dataset.papers))
@@ -58,6 +60,7 @@ class GraphStore:
             "CREATE CONSTRAINT literature_paper_id IF NOT EXISTS FOR (p:Paper) REQUIRE p.id IS UNIQUE",
             "CREATE CONSTRAINT literature_topic_id IF NOT EXISTS FOR (t:Topic) REQUIRE t.id IS UNIQUE",
             "CREATE CONSTRAINT literature_author_id IF NOT EXISTS FOR (a:Author) REQUIRE a.id IS UNIQUE",
+            "CREATE CONSTRAINT literature_venue_id IF NOT EXISTS FOR (v:Venue) REQUIRE v.id IS UNIQUE",
             "CREATE INDEX literature_paper_year IF NOT EXISTS FOR (p:Paper) ON (p.year)",
             "CREATE INDEX literature_paper_title IF NOT EXISTS FOR (p:Paper) ON (p.title)",
             "CREATE INDEX literature_topic_name IF NOT EXISTS FOR (t:Topic) ON (t.name)",
@@ -66,8 +69,10 @@ class GraphStore:
             for statement in statements:
                 session.run(statement).consume()
 
-    def _sync_dataset(self) -> None:
-        fingerprint = self.dataset.dataset_fingerprint()
+    def _sync_dataset(self, force: bool = False) -> None:
+        fingerprint = (
+            f"{self.dataset.dataset_fingerprint()}:schema-{GRAPH_SCHEMA_VERSION}"
+        )
         expected_papers = len(self.dataset.papers)
         with self.driver.session() as session:
             meta = session.run(
@@ -79,20 +84,14 @@ class GraphStore:
                 source=SOURCE,
             ).single()["count"]
             if (
+                not force
+                and
                 meta is not None
                 and meta["fingerprint"] == fingerprint
                 and int(meta["paperCount"] or 0) == expected_papers
                 and int(current_count or 0) == expected_papers
             ):
                 return
-
-        with self.driver.session() as session:
-            session.execute_write(
-                lambda tx: tx.run(
-                    "MATCH (n) WHERE n.literatureSource = $source DETACH DELETE n",
-                    source=SOURCE,
-                ).consume()
-            )
 
         topic_rows = [
             {
@@ -123,6 +122,8 @@ class GraphStore:
                 "keywords": paper.keywords,
                 "topicId": paper.topic_id,
                 "topicName": paper.topic_name,
+                "doi": paper.doi,
+                "publishedDate": f"{paper.year}-01-01" if paper.year else None,
                 "fingerprint": fingerprint,
             }
             for paper in self.dataset.papers
@@ -138,7 +139,10 @@ class GraphStore:
         ]
         author_names: dict[str, str] = {}
         author_edges: list[dict[str, str]] = []
+        author_topics: dict[str, set[int]] = defaultdict(set)
+        collaboration_weights: dict[tuple[str, str], int] = defaultdict(int)
         for paper in self.dataset.papers:
+            paper_author_ids: list[str] = []
             for author in paper.authors_list:
                 normalized = normalize_key(author)[:48]
                 if not normalized:
@@ -146,14 +150,73 @@ class GraphStore:
                 author_id = f"a-{normalized}"
                 author_names.setdefault(author_id, author)
                 author_edges.append({"paperId": paper.id, "authorId": author_id})
+                paper_author_ids.append(author_id)
+                if paper.topic_id in self.dataset.topics:
+                    author_topics[author_id].add(paper.topic_id)
+            paper_author_ids = sorted(set(paper_author_ids))
+            for left_index, left in enumerate(paper_author_ids):
+                for right in paper_author_ids[left_index + 1 :]:
+                    pair = (left, right)
+                    collaboration_weights[pair] += 1
         author_rows = [{"id": author_id, "name": name} for author_id, name in author_names.items()]
+        collaboration_rows = []
+        for (left, right), weight in collaboration_weights.items():
+            left_topics = author_topics.get(left, set())
+            right_topics = author_topics.get(right, set())
+            shared = left_topics & right_topics
+            union = left_topics | right_topics
+            collaboration_rows.append(
+                {
+                    "left": left,
+                    "right": right,
+                    "weight": weight,
+                    "sharedTopics": ", ".join(
+                        self.dataset.topics[topic_id].name
+                        for topic_id in sorted(shared)
+                        if topic_id in self.dataset.topics
+                    ),
+                    "topicSimilarity": round(
+                        len(shared) / len(union) if union else 0.0,
+                        4,
+                    ),
+                }
+            )
+        venue_names: dict[str, str] = {}
+        venue_edges: list[dict[str, Any]] = []
+        for paper in self.dataset.papers:
+            venue_name = paper.venue or paper.source or "Unknown venue"
+            venue_id = f"v-{hashlib.sha1(venue_name.lower().encode('utf-8')).hexdigest()[:12]}"
+            venue_names.setdefault(venue_id, venue_name)
+            venue_edges.append(
+                {
+                    "paperId": paper.id,
+                    "venueId": venue_id,
+                    "year": paper.year,
+                    "publishedDate": f"{paper.year}-01-01" if paper.year else None,
+                }
+            )
+        venue_rows = [
+            {"id": venue_id, "name": name}
+            for venue_id, name in venue_names.items()
+        ]
         topic_edges: list[dict[str, Any]] = []
         for (left, right), similarity in self.dataset.topic_similarity.items():
             if similarity >= 0.5:
                 topic_edges.append({"left": left, "right": right, "similarity": similarity})
 
         with self.driver.session() as session:
+            sync_owner = uuid.uuid4().hex
+
             def write_all(tx):
+                tx.run(
+                    "MERGE (l:LitflowGraphLock {id: 'litflow-graph-sync'}) "
+                    "SET l.owner = $owner, l.updatedAt = timestamp()",
+                    owner=sync_owner,
+                ).consume()
+                tx.run(
+                    "MATCH (n) WHERE n.literatureSource = $source DETACH DELETE n",
+                    source=SOURCE,
+                ).consume()
                 tx.run(
                     "UNWIND $rows AS row "
                     "CREATE (t:Topic {id: row.id, literatureSource: $source}) "
@@ -173,6 +236,7 @@ class GraphStore:
                         "    p.source = row.source, p.url = row.url, p.year = row.year, "
                         "    p.venue = row.venue, p.keywords = row.keywords, "
                         "    p.topicId = row.topicId, p.topicName = row.topicName, "
+                        "    p.doi = row.doi, p.publishedDate = row.publishedDate, "
                         "    p.datasetFingerprint = row.fingerprint",
                         rows=batch,
                         source=SOURCE,
@@ -202,6 +266,33 @@ class GraphStore:
                         rows=batch,
                         source=SOURCE,
                     ).consume()
+                for batch in self.dataset.iter_batches(collaboration_rows, 300):
+                    tx.run(
+                        "UNWIND $rows AS row "
+                        "MATCH (left:Author {id: row.left, literatureSource: $source}) "
+                        "MATCH (right:Author {id: row.right, literatureSource: $source}) "
+                        "CREATE (left)-[:RESEARCH_WITH {weight: row.weight, "
+                        "    sharedTopics: row.sharedTopics, topicSimilarity: row.topicSimilarity}]->(right)",
+                        rows=batch,
+                        source=SOURCE,
+                    ).consume()
+                for batch in self.dataset.iter_batches(venue_rows, 200):
+                    tx.run(
+                        "UNWIND $rows AS row "
+                        "CREATE (v:Venue {id: row.id, literatureSource: $source, name: row.name})",
+                        rows=batch,
+                        source=SOURCE,
+                    ).consume()
+                for batch in self.dataset.iter_batches(venue_edges, 300):
+                    tx.run(
+                        "UNWIND $rows AS row "
+                        "MATCH (p:Paper {id: row.paperId, literatureSource: $source}) "
+                        "MATCH (v:Venue {id: row.venueId, literatureSource: $source}) "
+                        "CREATE (p)-[:PUBLISHED_IN {year: row.year, "
+                        "    publishedDate: row.publishedDate}]->(v)",
+                        rows=batch,
+                        source=SOURCE,
+                    ).consume()
                 for batch in self.dataset.iter_batches(topic_edges, 50):
                     tx.run(
                         "UNWIND $rows AS row "
@@ -224,7 +315,7 @@ class GraphStore:
 
     def stats(self) -> dict[str, int]:
         if not self.ready or self.driver is None:
-            return {"papers": 0, "topics": 0, "authors": 0, "relations": 0}
+            return {"papers": 0, "topics": 0, "authors": 0, "venues": 0, "relations": 0}
         with self.driver.session() as session:
             papers = session.run(
                 "MATCH (p:Paper {literatureSource: $source}) RETURN count(p) AS count",
@@ -238,6 +329,10 @@ class GraphStore:
                 "MATCH (a:Author {literatureSource: $source}) RETURN count(a) AS count",
                 source=SOURCE,
             ).single()["count"]
+            venues = session.run(
+                "MATCH (v:Venue {literatureSource: $source}) RETURN count(v) AS count",
+                source=SOURCE,
+            ).single()["count"]
             relations = session.run(
                 "MATCH (a)-[r]->(b) "
                 "WHERE a.literatureSource = $source AND b.literatureSource = $source "
@@ -248,6 +343,7 @@ class GraphStore:
             "papers": int(papers),
             "topics": int(topics),
             "authors": int(authors),
+            "venues": int(venues),
             "relations": int(relations),
         }
 
