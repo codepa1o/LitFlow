@@ -45,6 +45,69 @@ function emptyChart(message) {
   ]);
 }
 
+function chartFrame(node) {
+  const frame = make("div", { className: "dash-chart-frame" });
+  const tooltip = make("div", { className: "dash-chart-tip", attrs: { hidden: true, role: "tooltip" } });
+  frame.append(node, tooltip);
+  const crosshair = node.querySelector(".dash-crosshair");
+  let activeTarget = null;
+
+  function hitTarget(event) {
+    const target = event.target?.closest?.(".dash-chart-hit");
+    return target && frame.contains(target) ? target : null;
+  }
+
+  function placeTooltip(event, target) {
+    const frameRect = frame.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const hasPointer = Number.isFinite(event?.clientX) && Number.isFinite(event?.clientY);
+    const rawX = hasPointer ? event.clientX - frameRect.left + 14 : targetRect.left - frameRect.left + targetRect.width / 2;
+    const rawY = hasPointer ? event.clientY - frameRect.top - tooltip.offsetHeight - 10 : targetRect.top - frameRect.top - tooltip.offsetHeight - 8;
+    const maxX = Math.max(8, frameRect.width - tooltip.offsetWidth - 8);
+    const maxY = Math.max(8, frameRect.height - tooltip.offsetHeight - 8);
+    tooltip.style.left = Math.max(8, Math.min(maxX, rawX)) + "px";
+    tooltip.style.top = Math.max(8, Math.min(maxY, rawY)) + "px";
+  }
+
+  function showTooltip(event) {
+    const target = hitTarget(event);
+    if (!target) return;
+    activeTarget = target;
+    tooltip.textContent = target.getAttribute("data-tip") || target.getAttribute("aria-label") || "";
+    tooltip.hidden = !tooltip.textContent;
+    frame.classList.toggle("is-interacting", !tooltip.hidden);
+    if (crosshair) {
+      const guideX = target.getAttribute("data-guide-x");
+      if (guideX !== null) {
+        crosshair.setAttribute("x1", guideX);
+        crosshair.setAttribute("x2", guideX);
+        crosshair.classList.add("is-active");
+      }
+    }
+    placeTooltip(event, target);
+  }
+
+  function hideTooltip() {
+    activeTarget = null;
+    tooltip.hidden = true;
+    frame.classList.remove("is-interacting");
+    crosshair?.classList.remove("is-active");
+  }
+
+  frame.addEventListener("pointerover", showTooltip);
+  frame.addEventListener("pointermove", showTooltip);
+  frame.addEventListener("pointerout", (event) => {
+    const nextTarget = event.relatedTarget?.closest?.(".dash-chart-hit");
+    if (!nextTarget || !frame.contains(nextTarget)) hideTooltip();
+  });
+  frame.addEventListener("focusin", showTooltip);
+  frame.addEventListener("focusout", (event) => {
+    const nextTarget = event.relatedTarget?.closest?.(".dash-chart-hit");
+    if (!nextTarget || !frame.contains(nextTarget)) hideTooltip();
+  });
+  return frame;
+}
+
 function hexRgba(hex, alpha) {
   const normalized = String(hex || "#64748b").replace("#", "");
   const full = normalized.length === 3 ? normalized.split("").map((char) => char + char).join("") : normalized;
@@ -79,9 +142,26 @@ function barChart(items, options) {
     const barHeight = Math.max(3, (value / max) * plotH);
     const x = margin.left + index * slot + (slot - barWidth) / 2;
     const y = margin.top + plotH - barHeight;
-    const group = svg("g", { class: "dash-bar-group" });
-    group.append(svg("title", {}, options.tooltip ? options.tooltip(item) : String(item[labelKey]) + ": " + value));
-    group.append(svg("rect", { x, y, width: barWidth, height: barHeight, rx: Math.min(6, barWidth / 2), fill: options.color || "#6366f1", class: "dash-bar" }));
+    const tip = options.tooltip ? options.tooltip(item) : String(item[labelKey]) + ": " + value;
+    const centerX = x + barWidth / 2;
+    const group = svg("g", {
+      class: "dash-bar-group dash-chart-hit",
+      tabindex: "0",
+      role: "img",
+      "aria-label": tip,
+      "data-tip": tip,
+      "data-guide-x": centerX,
+    });
+    group.append(svg("rect", {
+      x,
+      y,
+      width: barWidth,
+      height: barHeight,
+      rx: Math.min(6, barWidth / 2),
+      fill: options.color || "#6366f1",
+      class: "dash-bar",
+      style: "--bar-delay: " + Math.min(index * 22, 360) + "ms",
+    }));
     if (values.length <= 12 || index % 2 === 0) {
       group.append(svg("text", { x: x + barWidth / 2, y: y - 6, "text-anchor": "middle", class: "dash-bar-value" }, String(value)));
     }
@@ -92,12 +172,13 @@ function barChart(items, options) {
     }
     node.append(group);
   });
-  return node;
+  node.append(svg("line", { x1: margin.left, x2: margin.left, y1: margin.top - 3, y2: margin.top + plotH + 2, class: "dash-crosshair" }));
+  return chartFrame(node);
 }
 
-function donutChart(topics, total) {
+function donutChart(topics, total, options = {}) {
   if (!topics.length || total <= 0) return emptyChart("当前筛选范围暂无主题数据");
-  const width = 176;
+  const selectable = typeof options.onSelect === "function";
   const radius = 62;
   const circumference = 2 * Math.PI * radius;
   const ring = svg("svg", { viewBox: "0 0 176 176", class: "dash-donut", role: "img", "aria-label": "topic distribution" });
@@ -105,30 +186,94 @@ function donutChart(topics, total) {
   let offset = 0;
   for (const topic of topics) {
     const fraction = topic.paperCount / total;
-    const segment = svg("circle", { cx: 88, cy: 88, r: radius, fill: "none", stroke: topic.color || "#6366f1", "stroke-width": 22, "stroke-linecap": "butt", "stroke-dasharray": Math.max(0, fraction * circumference - 2) + " " + circumference, "stroke-dashoffset": -offset, transform: "rotate(-90 88 88)", class: "dash-donut-segment" });
-    segment.append(svg("title", {}, topic.name + " · " + topic.paperCount + " 篇 · " + Math.round(fraction * 100) + "%"));
+    const label = topic.name + " · " + topic.paperCount + " 篇 · " + Math.round(fraction * 100) + "%";
+    const selected = options.selectedId === topic.id;
+    const segment = svg("circle", {
+      cx: 88,
+      cy: 88,
+      r: radius,
+      fill: "none",
+      stroke: topic.color || "#6366f1",
+      "stroke-width": 22,
+      "stroke-linecap": "butt",
+      "stroke-dasharray": Math.max(0, fraction * circumference - 2) + " " + circumference,
+      "stroke-dashoffset": -offset,
+      transform: "rotate(-90 88 88)",
+      class: "dash-donut-segment" + (selectable ? " is-selectable" : "") + (selected ? " is-selected" : ""),
+      "aria-label": label,
+    });
+    if (selectable) {
+      segment.setAttribute("role", "button");
+      segment.setAttribute("tabindex", "0");
+      segment.addEventListener("click", () => options.onSelect(topic.id));
+      segment.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          options.onSelect(topic.id);
+        }
+      });
+    }
     ring.append(segment);
     offset += fraction * circumference;
   }
   ring.append(svg("text", { x: 88, y: 84, "text-anchor": "middle", class: "dash-donut-number" }, String(total)), svg("text", { x: 88, y: 103, "text-anchor": "middle", class: "dash-donut-caption" }, "PAPERS"));
   const legend = make("div", { className: "dash-legend" });
   for (const topic of topics) {
-    legend.append(make("div", { className: "dash-legend-row" }, [
+    const selected = options.selectedId === topic.id;
+    const row = make("button", {
+      className: "dash-legend-row" + (selectable ? " is-selectable" : "") + (selected ? " is-selected" : ""),
+      attrs: {
+        type: "button",
+        disabled: !selectable,
+        "aria-pressed": selectable ? selected : null,
+        title: selectable ? "按「" + topic.name + "」筛选总览" : null,
+      },
+    }, [
       make("span", { className: "dash-dot", style: { "--dot": topic.color || "#6366f1" } }),
       make("span", { className: "dash-legend-label", text: topic.name, attrs: { title: topic.name } }),
       make("strong", { text: String(topic.paperCount) }),
       make("small", { text: Math.round(topic.share * 100) + "%" }),
-    ]));
+    ]);
+    if (selectable) row.addEventListener("click", () => options.onSelect(topic.id));
+    legend.append(row);
   }
   return make("div", { className: "dash-donut-wrap" }, [ring, legend]);
 }
 
+function growthActivity(growth) {
+  const max = Math.max(...growth.map((item) => item.added), 1);
+  const cells = growth.map((item) => {
+    const level = item.added === 0 ? 0 : Math.max(1, Math.ceil((item.added / max) * 4));
+    return make("span", {
+      className: "dash-activity-day level-" + level,
+      attrs: {
+        title: item.date + " · 新增 " + item.added + " 篇 · 累计 " + item.cumulative + " 篇",
+        "aria-label": item.date + " 新增 " + item.added + " 篇",
+        role: "img",
+      },
+    });
+  });
+  return make("div", { className: "dash-activity" }, [
+    make("div", { className: "dash-activity-head" }, [
+      make("strong", { text: "30 天采集活跃度" }),
+      make("span", { text: growth[0].date.slice(5) + " — " + growth[growth.length - 1].date.slice(5) }),
+    ]),
+    make("div", { className: "dash-activity-grid" }, cells),
+  ]);
+}
+
 function growthChart(growth) {
   if (!growth.some((item) => item.added > 0)) return emptyChart("最近 30 天暂无新增记录");
-  return barChart(
-    growth,
-    { labelKey: "date", valueKey: "added", color: "#06b6d4", title: "library growth", tooltip: (item) => item.date + " · 新增 " + item.added + " 篇 · 累计 " + item.cumulative + " 篇" },
-  );
+  return make("div", { className: "dash-growth-wrap" }, [
+    growthActivity(growth),
+    barChart(growth, {
+      labelKey: "date",
+      valueKey: "added",
+      color: "#06b6d4",
+      title: "library growth",
+      tooltip: (item) => item.date + " · 新增 " + item.added + " 篇 · 累计 " + item.cumulative + " 篇",
+    }),
+  ]);
 }
 
 function renderWordCloud(entries) {
@@ -176,15 +321,21 @@ function networkChart(nodes, edges, options = {}) {
     const weight = Number(node.weight || 1);
     const r = 5 + Math.sqrt(weight / maxWeight) * 10;
     const color = node.color || (options.colorFor ? options.colorFor(node, index) : PALETTE[index % PALETTE.length]);
-    const group = svg("g", { class: "dash-network-node" });
-    group.append(svg("circle", { cx: point.x, cy: point.y, r: r + 4, fill: color, opacity: 0.1 }), svg("circle", { cx: point.x, cy: point.y, r, fill: color, stroke: "var(--lit-card, #fff)", "stroke-width": 2 }));
     const label = String(node.label || node.id || "");
+    const tip = label + " · " + (options.describe ? options.describe(node) : weight);
+    const group = svg("g", {
+      class: "dash-network-node dash-chart-hit",
+      tabindex: "0",
+      role: "img",
+      "aria-label": tip,
+      "data-tip": tip,
+    });
+    group.append(svg("circle", { cx: point.x, cy: point.y, r: r + 4, fill: color, opacity: 0.1 }), svg("circle", { cx: point.x, cy: point.y, r, fill: color, stroke: "var(--lit-card, #fff)", "stroke-width": 2 }));
     const labelX = point.x + (point.x >= centerX ? 8 : -8);
     group.append(svg("text", { x: labelX, y: point.y + 3, "text-anchor": point.x >= centerX ? "start" : "end", class: "dash-network-label" }, label.length > 20 ? label.slice(0, 19) + "…" : label));
-    group.append(svg("title", {}, label + " · " + (options.describe ? options.describe(node) : weight)));
     graph.append(group);
   });
-  return graph;
+  return chartFrame(graph);
 }
 
 function heatmapChart(heatmap) {
@@ -233,11 +384,26 @@ function scatterChart(points) {
     const x = margin.left + ((point.year - minYear) / spanYear) * plotW;
     const y = margin.top + plotH - (Math.min(point.citations, maxCitations) / maxCitations) * plotH;
     const r = 4 + Math.min(8, Math.sqrt(Math.max(0, point.citations)) / 3.2);
-    const circle = svg("circle", { cx: x, cy: y, r, fill: point.color || "#6366f1", fillOpacity: 0.68, stroke: "var(--lit-card, #fff)", "stroke-width": 1.2, class: "dash-scatter-dot" });
-    circle.append(svg("title", {}, point.title + " · " + point.year + " · " + point.citations + " 次引用"));
+    const tip = point.title + " · " + point.year + " · " + point.citations + " 次引用";
+    const circle = svg("circle", {
+      cx: x,
+      cy: y,
+      r,
+      fill: point.color || "#6366f1",
+      fillOpacity: 0.68,
+      stroke: "var(--lit-card, #fff)",
+      "stroke-width": 1.2,
+      class: "dash-scatter-dot dash-chart-hit",
+      tabindex: "0",
+      role: "img",
+      "aria-label": tip,
+      "data-tip": tip,
+      "data-guide-x": x,
+    });
     node.append(circle);
   }
-  return node;
+  node.append(svg("line", { x1: margin.left, x2: margin.left, y1: margin.top - 3, y2: margin.top + plotH + 2, class: "dash-crosshair" }));
+  return chartFrame(node);
 }
 
 function rankedBarList(items, options) {
@@ -380,6 +546,14 @@ export function createAnalyticsDashboard(options) {
     topicFilter.value = current && [...topicFilter.options].some((item) => item.value === current) ? current : "";
   }
 
+  function selectTopic(topicId) {
+    const normalized = topicId === null || topicId === undefined ? null : Number(topicId);
+    if (normalized === filters.topic_id) return;
+    filters.topic_id = normalized;
+    topicFilter.value = normalized === null ? "" : String(normalized);
+    void load(true);
+  }
+
   function render(dataValue) {
     const k = dataValue.kpis;
     const topicRows = dataValue.topics || [];
@@ -408,7 +582,7 @@ export function createAnalyticsDashboard(options) {
 
     const nodes = [];
     nodes.push(kpiGrid);
-    nodes.push(card(l("研究主题版图", "Topic landscape"), l("按文献库主题归属统计", "Distribution across your library"), donutChart(topicRows, totalForDonut), 4, "sparkles"));
+    nodes.push(card(l("研究主题版图", "Topic landscape"), l("点击主题环或图例即可联动筛选", "Select a ring or legend item to filter"), donutChart(topicRows, totalForDonut, { selectedId: filters.topic_id, onSelect: selectTopic }), 4, "sparkles"));
     nodes.push(card(l("发表年份分布", "Publication years"), l("论文发表时间结构", "When the corpus was published"), barChart(dataValue.years || [], { labelKey: "year", valueKey: "count", color: "#6366f1", title: "publication years", tooltip: (item) => item.year + " · " + item.count + " 篇" }), 4, "chart"));
     nodes.push(card(l("文献库增长", "Library growth"), l("最近 30 天新增入库", "New records acquired · 30 days"), growthChart(dataValue.growth || []), 4, "refresh"));
     nodes.push(card(l("研究热点词云", "Research vocabulary"), l("关键词权重 + 标题与摘要词频", "Keyword weight with title and abstract support"), renderWordCloud(dataValue.wordCloud || []), 7, "sparkles"));
@@ -522,6 +696,13 @@ export function createAnalyticsDashboard(options) {
   }, { signal });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && active && autoRefresh) void load(false);
+  }, { signal });
+  root.addEventListener("pointermove", (event) => {
+    const kpi = event.target?.closest?.(".dash-kpi");
+    if (!kpi) return;
+    const rect = kpi.getBoundingClientRect();
+    kpi.style.setProperty("--pointer-x", ((event.clientX - rect.left) / rect.width) * 100 + "%");
+    kpi.style.setProperty("--pointer-y", ((event.clientY - rect.top) / rect.height) * 100 + "%");
   }, { signal });
   signal?.addEventListener("abort", stopTimer, { once: true });
 

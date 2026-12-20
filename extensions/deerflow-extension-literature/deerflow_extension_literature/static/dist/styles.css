@@ -1816,6 +1816,16 @@ a.paper-title:hover,
 .dash-kpi { position: relative; display: flex; min-width: 0; min-height: 126px; flex-direction: column; overflow: hidden; padding: 15px 15px 13px; border: 1px solid var(--lit-line); border-radius: 16px; background: linear-gradient(148deg, color-mix(in oklab, var(--accent) 7%, var(--lit-card)), color-mix(in oklab, var(--lit-card) 96%, transparent)); box-shadow: 0 10px 24px -23px color-mix(in oklab, var(--accent) 70%, transparent); animation: dashCardIn 360ms ease var(--delay) both; transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease; }
 .dash-kpi:hover { transform: translateY(-2px); border-color: color-mix(in oklab, var(--accent) 35%, var(--lit-line)); box-shadow: 0 16px 28px -22px color-mix(in oklab, var(--accent) 70%, transparent); }
 .dash-kpi::before { position: absolute; top: 0; left: 17px; width: 32px; height: 2px; border-radius: 999px; background: var(--accent); content: ""; }
+.dash-kpi::after {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(150px circle at var(--pointer-x, 50%) var(--pointer-y, 50%), color-mix(in oklab, var(--accent) 15%, transparent), transparent 68%);
+  content: "";
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+.dash-kpi:hover::after { opacity: 1; }
 .dash-kpi-icon { position: absolute; top: 13px; right: 13px; display: grid; width: 30px; height: 30px; place-items: center; border: 1px solid color-mix(in oklab, var(--accent) 20%, transparent); border-radius: 9px; background: color-mix(in oklab, var(--accent) 10%, transparent); color: var(--accent); }
 .dash-kpi-label { color: var(--lit-muted); font-size: 11.5px; font-weight: 560; }
 .dash-kpi-value { margin-top: 9px; overflow: hidden; font-size: clamp(23px, 2.2vw, 31px); font-variant-numeric: tabular-nums; font-weight: 680; letter-spacing: -0.045em; line-height: 1.1; text-overflow: ellipsis; white-space: nowrap; }
@@ -1839,22 +1849,37 @@ a.paper-title:hover,
 .dash-empty { display: flex; min-height: 150px; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 8px; border: 1px dashed color-mix(in oklab, var(--lit-line) 72%, #6366f1 28%); border-radius: 13px; color: var(--lit-muted); font-size: 12px; text-align: center; }
 .dash-empty-mark { display: grid; width: 36px; height: 36px; place-items: center; border-radius: 50%; background: var(--lit-soft); color: #6366f1; font-size: 21px; font-weight: 650; }
 
+.dash-chart-frame { position: relative; width: 100%; min-width: 0; }
+.dash-chart-tip { position: absolute; z-index: 8; max-width: min(260px, calc(100% - 16px)); padding: 7px 9px; border: 1px solid color-mix(in oklab, var(--lit-fg) 14%, var(--lit-line)); border-radius: 8px; background: color-mix(in oklab, var(--lit-card) 94%, #0f172a 6%); box-shadow: 0 12px 30px -18px rgb(15 23 42 / 0.65); color: var(--lit-fg); font-size: 10.5px; line-height: 1.4; pointer-events: none; backdrop-filter: blur(12px); }
+.dash-chart-tip[hidden] { display: none; }
+.dash-chart-hit { cursor: crosshair; outline: none; }
+.dash-chart-hit:focus-visible { outline: 2px solid color-mix(in oklab, #6366f1 72%, var(--lit-card)); outline-offset: 4px; border-radius: 7px; }
 .dash-svg { display: block; width: 100%; height: auto; overflow: visible; }
 .dash-gridline { stroke: var(--lit-line); stroke-dasharray: 3 5; stroke-width: 1; }
 .dash-axis-text { fill: var(--lit-muted); font-size: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.dash-bar { transition: filter 160ms ease, opacity 160ms ease; }
+.dash-bar { transform-box: fill-box; transform-origin: center bottom; animation: dashBarGrow 620ms cubic-bezier(0.2, 0.82, 0.28, 1.12) both; animation-delay: var(--bar-delay, 0ms); transition: filter 160ms ease, opacity 160ms ease; }
 .dash-bar-group:hover .dash-bar { filter: brightness(1.16) saturate(1.15); }
 .dash-bar-value { fill: var(--lit-fg); font-size: 10px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.dash-crosshair { opacity: 0; stroke: color-mix(in oklab, #6366f1 68%, var(--lit-muted)); stroke-dasharray: 2 4; stroke-width: 1; pointer-events: none; transition: opacity 120ms ease; }
+.dash-crosshair.is-active { opacity: 0.72; }
 
 .dash-donut-wrap { display: flex; align-items: center; gap: 16px; }
 .dash-donut { width: 150px; height: 150px; flex: 0 0 auto; }
 .dash-donut-track { opacity: 0.07; }
-.dash-donut-segment { transition: opacity 160ms ease, stroke-width 160ms ease; }
+.dash-donut-segment { transition: opacity 160ms ease, stroke-width 160ms ease, filter 160ms ease; }
 .dash-donut-segment:hover { opacity: 0.76; stroke-width: 25; }
+.dash-donut-segment.is-selectable { cursor: pointer; }
+.dash-donut-segment.is-selectable:focus-visible { filter: brightness(1.12); outline: none; stroke-width: 27; }
+.dash-donut-segment.is-selected { filter: brightness(1.08) saturate(1.12); }
 .dash-donut-number { fill: var(--lit-fg); font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.04em; }
 .dash-donut-caption { fill: var(--lit-muted); font-size: 8px; font-weight: 650; letter-spacing: 0.14em; }
 .dash-legend { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 7px; }
-.dash-legend-row { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto auto; align-items: center; gap: 7px; font-size: 11px; }
+.dash-legend-row { display: grid; width: 100%; grid-template-columns: 8px minmax(0, 1fr) auto auto; align-items: center; gap: 7px; padding: 4px 6px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; font-size: 11px; text-align: left; transition: background 140ms ease, transform 140ms ease; }
+.dash-legend-row:disabled { opacity: 1; }
+.dash-legend-row.is-selectable { cursor: pointer; }
+.dash-legend-row.is-selectable:hover { background: var(--lit-soft); transform: translateX(2px); }
+.dash-legend-row.is-selected { background: color-mix(in oklab, #6366f1 9%, transparent); box-shadow: inset 2px 0 #6366f1; }
+.dash-legend-row:focus-visible { outline: 2px solid color-mix(in oklab, #6366f1 68%, var(--lit-card)); outline-offset: 1px; }
 .dash-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, #64748b); box-shadow: 0 0 0 2px color-mix(in oklab, var(--dot, #64748b) 12%, transparent); }
 .dash-legend-label { overflow: hidden; color: var(--lit-muted); text-overflow: ellipsis; white-space: nowrap; }
 .dash-legend-row strong { font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -1863,6 +1888,19 @@ a.paper-title:hover,
 .dash-cloud { display: flex; min-height: 230px; flex-wrap: wrap; align-content: center; align-items: center; justify-content: center; gap: 5px 15px; padding: 8px 8px 3px; line-height: 1.08; }
 .dash-cloud-word { display: inline-block; max-width: 100%; overflow-wrap: anywhere; letter-spacing: -0.025em; line-height: 1.12; animation: dashWordIn 420ms ease both; transition: transform 160ms ease, filter 160ms ease; }
 .dash-cloud-word:hover { z-index: 1; filter: saturate(1.25); transform: scale(1.08) rotate(-1deg); }
+
+.dash-growth-wrap { display: flex; flex-direction: column; gap: 10px; }
+.dash-activity { padding: 10px 11px 11px; border: 1px solid color-mix(in oklab, var(--lit-line) 78%, #06b6d4 22%); border-radius: 12px; background: linear-gradient(145deg, color-mix(in oklab, #06b6d4 5%, var(--lit-card)), color-mix(in oklab, var(--lit-card) 96%, transparent)); }
+.dash-activity-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; color: var(--lit-muted); font-size: 9px; }
+.dash-activity-head strong { color: var(--lit-fg); font-size: 10px; font-weight: 620; }
+.dash-activity-head span { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 8.5px; white-space: nowrap; }
+.dash-activity-grid { display: grid; grid-template-columns: repeat(15, minmax(0, 1fr)); gap: 4px; }
+.dash-activity-day { aspect-ratio: 1.35; border: 1px solid color-mix(in oklab, var(--lit-line) 65%, transparent); border-radius: 3px; background: var(--lit-soft); transition: transform 140ms ease, filter 140ms ease; }
+.dash-activity-day.level-1 { background: color-mix(in oklab, #06b6d4 18%, var(--lit-card)); }
+.dash-activity-day.level-2 { background: color-mix(in oklab, #06b6d4 36%, var(--lit-card)); }
+.dash-activity-day.level-3 { background: color-mix(in oklab, #06b6d4 58%, var(--lit-card)); }
+.dash-activity-day.level-4 { background: #0891b2; }
+.dash-activity-day:hover { z-index: 1; filter: brightness(1.08); transform: scale(1.18); }
 
 .dash-network { min-height: 245px; }
 .dash-network-node { cursor: default; }
@@ -1930,6 +1968,7 @@ a.dash-paper-title:hover { color: #4f46e5; text-decoration: underline; text-unde
 @keyframes dashCardIn { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes dashWordIn { from { opacity: 0; transform: translateY(5px) scale(0.96); } to { transform: translateY(0) scale(1); } }
 @keyframes dashSkeleton { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@keyframes dashBarGrow { 0% { opacity: 0.25; transform: scaleY(0); } 62% { opacity: 1; transform: scaleY(1.06); } 82% { transform: scaleY(0.98); } 100% { opacity: 1; transform: scaleY(1); } }
 
 @media (max-width: 1120px) {
   .dash-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -1973,9 +2012,13 @@ a.dash-paper-title:hover { color: #4f46e5; text-decoration: underline; text-unde
   .dash-kpi,
   .dash-card,
   .dash-cloud-word,
+  .dash-bar,
   .dash-skeleton span { animation: none !important; }
   .dash-control-btn,
   .dash-kpi,
   .dash-paper-item,
-  .dash-heat-cell { transition: none !important; }
+  .dash-heat-cell,
+  .dash-donut-segment,
+  .dash-legend-row,
+  .dash-activity-day { transition: none !important; }
 }
