@@ -4,9 +4,21 @@ config_version: 69
 
 models:
   - name: deepseek-flash
-    display_name: DeepSeek Chat
+    display_name: DeepSeek Flash
     use: deerflow.models.patched_deepseek:PatchedChatDeepSeek
-    model: deepseek-chat
+    model: deepseek-flash
+    api_base: https://api.deepseek.com/v1
+    api_key: $DEEPSEEK_API_KEY
+    timeout: 600.0
+    max_retries: 2
+    max_tokens: 8192
+    supports_vision: false
+    supports_thinking: false
+
+  - name: deepseek-v4-pro
+    display_name: DeepSeek V4 Pro
+    use: deerflow.models.patched_deepseek:PatchedChatDeepSeek
+    model: deepseek-v4-pro
     api_base: https://api.deepseek.com/v1
     api_key: $DEEPSEEK_API_KEY
     timeout: 600.0
