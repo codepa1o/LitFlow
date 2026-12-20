@@ -392,6 +392,7 @@ class LivePaperSearchService:
         elif persist and selected:
             stats = self.repository.upsert_papers(
                 [item["record"] for item in selected],
+                public_pool=not bool(user_id),
                 **(
                     {
                         "user_id": user_id,

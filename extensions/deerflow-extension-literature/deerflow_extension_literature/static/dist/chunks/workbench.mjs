@@ -301,7 +301,36 @@ export function mountLiteratureWorkbench(root, context) {
   healthSummary.append(make("span", { className: "lit-health-dot" }), make("span", { text: l("正在检查服务", "Checking services") }));
   const healthPanel = make("div", { className: "lit-health-panel" });
   const healthDetails = make("details", { className: "lit-health-details" }, [healthSummary, healthPanel]);
+  const scopeSwitch = make("div", {
+    className: "segmented scope-switch",
+    attrs: { role: "group", "aria-label": l("文献数据范围", "Literature data scope") },
+  });
+  const personalScopeButton = make("button", {
+    className: "segment active",
+    text: l("我的文献库", "My library"),
+    attrs: { type: "button", "aria-pressed": "true" },
+  });
+  const publicScopeButton = make("button", {
+    className: "segment",
+    text: l("公共文献池", "Public pool"),
+    attrs: { type: "button", "aria-pressed": "false" },
+  });
+  scopeSwitch.append(personalScopeButton, publicScopeButton);
+  const workbenchControls = make("div", { className: "lit-workbench-controls" }, [scopeSwitch, healthDetails]);
   const navigationRow = make("div", { className: "lit-workbench-nav" });
+  const scopeNotice = make("div", {
+    className: "scope-notice",
+    attrs: { role: "status", "aria-live": "polite", hidden: true },
+  });
+  scopeNotice.append(
+    icon("sparkles", 15),
+    make("span", {
+      text: l(
+        "公共文献池为只读共享范围。检索采集和综述草稿仍归属当前用户。",
+        "The public pool is a read-only shared scope. Search ingestion and survey drafts remain owned by your account.",
+      ),
+    }),
+  );
   const panels = make("div", { className: "tab-panels" });
   const tabConfig = [
     { id: "overview", icon: "sparkles", zh: "总览", en: "Overview" },
@@ -354,15 +383,17 @@ export function mountLiteratureWorkbench(root, context) {
     { signal: lifecycle },
   );
 
-  navigationRow.append(tabs, healthDetails);
-  shell.append(offlineBanner, navigationRow, panels);
+  navigationRow.append(tabs, workbenchControls);
+  shell.append(offlineBanner, navigationRow, scopeNotice, panels);
   root.append(styleLink, shell);
 
+  let activeScope = "personal";
   const analyticsView = createAnalyticsDashboard({
     icon,
     l,
     locale: context.locale,
     numberFormat,
+    scope: activeScope,
     callBackend: (name, payload) => context.callBackend(name, payload),
     signal: lifecycle,
   });
@@ -373,10 +404,13 @@ export function mountLiteratureWorkbench(root, context) {
   let evolutionError = "";
   let activeTab = "";
   let searchMode = "keyword";
+  let scopeGeneration = 0;
   let searchGeneration = 0;
   let graphData = null;
   let graphLoading = false;
+  let graphGeneration = 0;
   let surveyLoading = false;
+  let surveyGeneration = 0;
   let currentSurvey = null;
   let historyData = null;
   let historyLoading = false;
@@ -399,6 +433,59 @@ export function mountLiteratureWorkbench(root, context) {
     offlineBanner.hidden = true;
     offlineText.replaceChildren();
   };
+
+  const callScopedBackend = (action, payload = {}) =>
+    context.callBackend(action, { ...payload, scope: activeScope });
+
+  function updateScopeControls() {
+    const personal = activeScope === "personal";
+    personalScopeButton.classList.toggle("active", personal);
+    publicScopeButton.classList.toggle("active", !personal);
+    personalScopeButton.setAttribute("aria-pressed", personal ? "true" : "false");
+    publicScopeButton.setAttribute("aria-pressed", personal ? "false" : "true");
+    scopeNotice.hidden = personal;
+    shell.classList.toggle("is-public-scope", !personal);
+  }
+
+  async function switchScope(nextScope) {
+    const normalized = nextScope === "public" ? "public" : "personal";
+    if (normalized === activeScope) return;
+    const generation = ++scopeGeneration;
+    activeScope = normalized;
+    updateScopeControls();
+    healthDetails.open = false;
+    overview = null;
+    evolution = null;
+    evolutionError = "";
+    graphData = null;
+    graphLoading = false;
+    graphGeneration += 1;
+    searchGeneration += 1;
+    surveyGeneration += 1;
+    surveyLoading = false;
+    currentSurvey = null;
+    surveyResult.hidden = true;
+    surveyResult.replaceChildren();
+    surveySubmit.disabled = false;
+    surveySubmit.lastElementChild.textContent = l("生成综述草稿", "Generate survey draft");
+    surveySubmit.firstElementChild.classList.remove("spin");
+    searchMeta.textContent = "";
+    searchResults.replaceChildren();
+    graphCanvas.replaceChildren();
+    evolutionContent.replaceChildren();
+    setHealthSummary("neutral", l("正在检查服务", "Checking services"));
+    const tasks = [loadOverview()];
+    if (activeTab === "overview") tasks.push(analyticsView.setScope(normalized));
+    else void analyticsView.setScope(normalized);
+    if (activeTab === "search" && searchInput.value.trim()) tasks.push(runSearch());
+    if (activeTab === "evolution") tasks.push(loadEvolution());
+    if (activeTab === "graph") tasks.push(runGraph());
+    await Promise.allSettled(tasks);
+    if (!active() || generation !== scopeGeneration) return;
+  }
+
+  personalScopeButton.addEventListener("click", () => void switchScope("personal"), { signal: lifecycle });
+  publicScopeButton.addEventListener("click", () => void switchScope("public"), { signal: lifecycle });
 
   function setHealthSummary(tone, label, detail = "") {
     healthSummary.className = `lit-health ${tone}`;
@@ -468,18 +555,18 @@ export function mountLiteratureWorkbench(root, context) {
   }
 
   async function loadOverview() {
+    const requestScope = activeScope;
     clearOffline();
     if (!overview) {
       setHealthSummary("neutral", l("正在检查服务", "Checking services"));
     }
     try {
-      const data = await context.callBackend("overview", {});
-      if (!active()) return;
+      const data = await callScopedBackend("overview");
+      if (!active() || requestScope !== activeScope) return;
       overview = data;
       renderOverview();
-      if (!evolution) await loadEvolution();
     } catch (error) {
-      if (!active()) return;
+      if (!active() || requestScope !== activeScope) return;
       offline(error);
       setHealthSummary(
         "warn",
@@ -737,33 +824,35 @@ export function mountLiteratureWorkbench(root, context) {
       return;
     }
     const generation = ++searchGeneration;
+    const requestScope = activeScope;
     searchMeta.textContent = l("正在检索文献…", "Searching literature…");
     searchResults.replaceChildren(loadingCards(3));
     searchSubmit.disabled = true;
     try {
       const action = searchMode === "keyword" ? "keyword_search" : "semantic_search";
-      const data = await context.callBackend(action, { query, limit: Number(searchLimit.value) });
-      if (!active() || generation !== searchGeneration) return;
+      const data = await callScopedBackend(action, { query, limit: Number(searchLimit.value) });
+      if (!active() || generation !== searchGeneration || requestScope !== activeScope) return;
+      const scopeLabel = requestScope === "public" ? l("公共文献池", "Public pool") : l("我的文献库", "My library");
       if (searchMode === "keyword") {
         const topicCount = (data.topics || []).length;
         const paperCount = (data.topics || []).reduce((sum, item) => sum + (item.papers?.length || 0), 0);
         searchMeta.textContent =
           topicCount > 0
             ? l(
-                `匹配 ${topicCount} 个主题，展示 ${paperCount} 篇代表论文 · 来源：${data.source === "neo4j" ? "Neo4j" : "本地回退"}`,
-                `${topicCount} topics, ${paperCount} representative papers · source: ${data.source === "neo4j" ? "Neo4j" : "local fallback"}`,
+                `${scopeLabel} · 匹配 ${topicCount} 个主题，展示 ${paperCount} 篇代表论文 · 来源：${data.source === "neo4j" ? "Neo4j" : "本地回退"}`,
+                `${scopeLabel} · ${topicCount} topics, ${paperCount} representative papers · source: ${data.source === "neo4j" ? "Neo4j" : "local fallback"}`,
               )
             : l("没有检索结果。", "No results.");
         renderKeywordResults(data);
       } else {
         searchMeta.textContent = l(
-          `返回 ${(data.papers || []).length} 篇论文 · 引擎：${data.engine || "hybrid"}`,
-          `${(data.papers || []).length} papers returned · engine: ${data.engine || "hybrid"}`,
+          `${scopeLabel} · 返回 ${(data.papers || []).length} 篇论文 · 引擎：${data.engine || "hybrid"}`,
+          `${scopeLabel} · ${(data.papers || []).length} papers returned · engine: ${data.engine || "hybrid"}`,
         );
         renderSemanticResults(data);
       }
     } catch (error) {
-      if (!active() || generation !== searchGeneration) return;
+      if (!active() || generation !== searchGeneration || requestScope !== activeScope) return;
       searchMeta.textContent = "";
       searchResults.replaceChildren(
         make("div", { className: "banner error", attrs: { role: "alert" } }, [
@@ -798,15 +887,16 @@ export function mountLiteratureWorkbench(root, context) {
   evolutionPanel.append(evolutionHead, evolutionContent);
 
   async function loadEvolution() {
+    const requestScope = activeScope;
     evolutionError = "";
     evolutionContent.replaceChildren(loadingCards(1));
     try {
-      const data = await context.callBackend("topic_evolution", {});
-      if (!active()) return;
+      const data = await callScopedBackend("topic_evolution");
+      if (!active() || requestScope !== activeScope) return;
       evolution = data;
       renderEvolution();
     } catch (error) {
-      if (!active()) return;
+      if (!active() || requestScope !== activeScope) return;
       evolutionError = error?.message || String(error);
       evolution = null;
       renderEvolution();
@@ -1407,6 +1497,8 @@ export function mountLiteratureWorkbench(root, context) {
 
   async function runGraph() {
     if (graphLoading) return;
+    const generation = ++graphGeneration;
+    const requestScope = activeScope;
     graphLoading = true;
     graphSubmit.disabled = true;
     graphCanvas.replaceChildren(loadingCards(1));
@@ -1417,12 +1509,12 @@ export function mountLiteratureWorkbench(root, context) {
       limit: 36,
     };
     try {
-      const data = await context.callBackend("graph_explore", payload);
-      if (!active()) return;
+      const data = await callScopedBackend("graph_explore", payload);
+      if (!active() || generation !== graphGeneration || requestScope !== activeScope) return;
       graphData = data;
       renderGraph();
     } catch (error) {
-      if (!active()) return;
+      if (!active() || generation !== graphGeneration || requestScope !== activeScope) return;
       graphCanvas.replaceChildren(
         make("div", { className: "banner error" }, [
           icon("warning", 18),
@@ -1434,7 +1526,7 @@ export function mountLiteratureWorkbench(root, context) {
         ]),
       );
     } finally {
-      if (active()) {
+      if (active() && generation === graphGeneration) {
         graphLoading = false;
         graphSubmit.disabled = false;
       }
@@ -1540,6 +1632,12 @@ export function mountLiteratureWorkbench(root, context) {
           ? l(`模型：${overview.llm.model}`, `Model: ${overview.llm.model}`)
           : l("未配置 LLM，生成证据草稿", "No LLM configured; evidence drafts only"),
       }),
+      make("span", {
+        className: `status-chip ${activeScope === "public" ? "info" : ""}`.trim(),
+        text: activeScope === "public"
+          ? l("证据范围：公共文献池", "Evidence: public pool")
+          : l("证据范围：我的文献库", "Evidence: my library"),
+      }),
     );
   }
   surveyForm.prepend(surveyStatus);
@@ -1554,6 +1652,8 @@ export function mountLiteratureWorkbench(root, context) {
 
   async function runSurvey() {
     if (surveyLoading) return;
+    const generation = ++surveyGeneration;
+    const requestScope = activeScope;
     const formData = new FormData(surveyForm);
     const topic = String(formData.get("topic") || "").trim();
     if (!topic) {
@@ -1580,18 +1680,18 @@ export function mountLiteratureWorkbench(root, context) {
       ]),
     );
     try {
-      const data = await context.callBackend("generate_survey", {
+      const data = await callScopedBackend("generate_survey", {
         topic,
         k: Number(formData.get("k") || 8),
         style: String(formData.get("style") || "comprehensive"),
         focus: String(formData.get("focus") || ""),
       });
-      if (!active()) return;
+      if (!active() || generation !== surveyGeneration || requestScope !== activeScope) return;
       currentSurvey = data;
       renderSurveyResult(data);
       void loadHistory(true);
     } catch (error) {
-      if (!active()) return;
+      if (!active() || generation !== surveyGeneration || requestScope !== activeScope) return;
       surveyResult.replaceChildren(
         make("div", { className: "banner error" }, [
           icon("warning", 18),
@@ -1602,7 +1702,7 @@ export function mountLiteratureWorkbench(root, context) {
         ]),
       );
     } finally {
-      if (active()) {
+      if (active() && generation === surveyGeneration) {
         surveyLoading = false;
         surveySubmit.disabled = false;
         surveySubmit.lastElementChild.textContent = l("生成综述草稿", "Generate survey draft");
@@ -1625,6 +1725,12 @@ export function mountLiteratureWorkbench(root, context) {
         text: data.dryRun ? l("证据草稿", "Evidence draft") : l("LLM 生成", "LLM generated"),
       }),
       data.model ? make("span", { className: "mini-badge", text: data.model }) : null,
+      make("span", {
+        className: "mini-badge",
+        text: data.scope === "public"
+          ? l("公共池证据", "Public pool evidence")
+          : l("个人库证据", "Personal library evidence"),
+      }),
       data.saved ? make("span", { className: "mini-badge", text: l("已保存", "Saved") }) : null,
     ]);
     header.append(titleWrap, badges);
@@ -1772,7 +1878,10 @@ export function mountLiteratureWorkbench(root, context) {
       button.append(
         first,
         make("span", { className: "history-preview", text: truncate(item.preview, 88) }),
-        make("span", { className: "history-meta", text: `${when} · ${item.model || "—"}` }),
+        make("span", {
+          className: "history-meta",
+          text: `${when} · ${item.model || "—"} · ${item.scope === "public" ? l("公共池证据", "Public pool evidence") : l("个人库证据", "Personal library evidence")}`,
+        }),
       );
       button.addEventListener(
         "click",

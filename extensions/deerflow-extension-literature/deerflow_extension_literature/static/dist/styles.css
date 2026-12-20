@@ -125,6 +125,48 @@ button:disabled {
   flex: 1;
 }
 
+.lit-workbench-controls {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.scope-switch {
+  flex: 0 0 auto;
+}
+
+.scope-switch .segment {
+  min-height: 30px;
+  padding: 0 10px;
+}
+
+.is-public-scope .scope-switch .segment.active {
+  background: color-mix(in oklab, #06b6d4 13%, var(--lit-card));
+  color: color-mix(in oklab, #0e7490 82%, var(--lit-fg));
+}
+
+.scope-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in oklab, #06b6d4 28%, var(--lit-line));
+  border-radius: 11px;
+  background: color-mix(in oklab, #06b6d4 7%, var(--lit-card));
+  color: var(--lit-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.scope-notice .lit-icon {
+  color: #0891b2;
+}
+
+.is-public-scope .lit-health {
+  border-color: color-mix(in oklab, #06b6d4 24%, var(--lit-line));
+}
+
 .lit-health-details {
   position: relative;
   flex: 0 0 auto;
@@ -1693,8 +1735,12 @@ a.paper-title:hover,
     flex-direction: column;
   }
 
+  .lit-workbench-controls {
+    justify-content: space-between;
+  }
+
   .lit-health-details {
-    align-self: flex-start;
+    align-self: center;
   }
 
   .lit-health-panel {

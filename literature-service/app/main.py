@@ -29,21 +29,26 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+Scope = Literal["personal", "public"]
+
 
 class SearchRequest(BaseModel):
     query: str = Field(default="", max_length=500)
     limit: int = Field(default=10, ge=1, le=50)
+    scope: Scope = "personal"
 
 
 class GraphRequest(BaseModel):
     query: str = Field(default="", max_length=500)
     topic_id: int | None = None
     limit: int = Field(default=36, ge=12, le=60)
+    scope: Scope = "personal"
 
 
 class AnalyticsRequest(BaseModel):
     topic_id: int | None = Field(default=None, ge=0, le=100)
     from_year: int | None = Field(default=None, ge=1900, le=2100)
+    scope: Scope = "personal"
 
 
 class SurveyRequest(BaseModel):
@@ -52,6 +57,7 @@ class SurveyRequest(BaseModel):
     focus: str = Field(default="", max_length=1000)
     style: str = Field(default="comprehensive", max_length=80)
     save: bool = True
+    scope: Scope = "personal"
 
 
 class IngestRunRequest(BaseModel):
@@ -184,6 +190,8 @@ async def lifespan(app: FastAPI):
     app.state.refresh_lock = asyncio.Lock()
     app.state.user_datasets = {}
     app.state.user_dataset_lock = asyncio.Lock()
+    app.state.public_dataset = None
+    app.state.public_dataset_lock = asyncio.Lock()
     if (
         not settings.isolation_enabled
         and repository.available
@@ -280,6 +288,37 @@ async def _user_dataset(request: Request, actor: Actor) -> LiteratureDataset:
         return dataset
 
 
+async def _public_dataset(request: Request) -> LiteratureDataset:
+    settings: Settings = request.app.state.settings
+    repository: LiteratureRepository = request.app.state.repo
+    if not settings.isolation_enabled and not repository.available:
+        return request.app.state.dataset
+    if not repository.available:
+        return LiteratureDataset(
+            settings,
+            {"papers": [], "evolution": None, "deriveEvolution": True},
+        )
+    async with request.app.state.public_dataset_lock:
+        stamp = await asyncio.to_thread(repository.get_public_cache_stamp)
+        cached = request.app.state.public_dataset
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        snapshot = await asyncio.to_thread(repository.load_public_snapshot)
+        dataset = await asyncio.to_thread(LiteratureDataset, settings, snapshot)
+        request.app.state.public_dataset = (stamp, dataset)
+        return dataset
+
+
+async def _scope_dataset(
+    request: Request,
+    actor: Actor,
+    scope: Scope = "personal",
+) -> LiteratureDataset:
+    if scope == "public":
+        return await _public_dataset(request)
+    return await _user_dataset(request, actor)
+
+
 def _invalidate_user_dataset(request: Request, user_id: str) -> None:
     cache: dict[str, tuple[tuple[int, int], LiteratureDataset]] = request.app.state.user_datasets
     cache.pop(user_id, None)
@@ -352,9 +391,12 @@ async def health(request: Request) -> dict[str, Any]:
 
 
 @app.get("/api/v1/overview")
-async def overview(request: Request) -> dict[str, Any]:
+async def overview(
+    request: Request,
+    scope: Scope = Query(default="personal"),
+) -> dict[str, Any]:
     actor = _actor(request)
-    dataset = await _user_dataset(request, actor)
+    dataset = await _scope_dataset(request, actor, scope)
     graph: GraphStore | None = request.app.state.graph
     llm: LlmConfig = request.app.state.llm
     history: HistoryStore = request.app.state.history
@@ -379,33 +421,47 @@ async def overview(request: Request) -> dict[str, Any]:
     payload["llm"] = {"configured": llm.configured, "model": llm.model}
     payload["history"] = {"available": history.available}
     payload["service"] = {"version": __version__}
+    payload["scope"] = scope
     return payload
 
 
 @app.get("/api/v1/topics")
-async def topics(request: Request) -> dict[str, Any]:
-    dataset = await _user_dataset(request, _actor(request))
-    return {"topics": [topic.to_dict() for topic in dataset.topics.values()]}
+async def topics(
+    request: Request,
+    scope: Scope = Query(default="personal"),
+) -> dict[str, Any]:
+    dataset = await _scope_dataset(request, _actor(request), scope)
+    return {
+        "topics": [topic.to_dict() for topic in dataset.topics.values()],
+        "scope": scope,
+    }
 
 
 @app.get("/api/v1/topics/evolution")
-async def topic_evolution(request: Request) -> dict[str, Any]:
-    dataset = await _user_dataset(request, _actor(request))
-    return dataset.evolution_payload()
+async def topic_evolution(
+    request: Request,
+    scope: Scope = Query(default="personal"),
+) -> dict[str, Any]:
+    dataset = await _scope_dataset(request, _actor(request), scope)
+    payload = dataset.evolution_payload()
+    payload["scope"] = scope
+    return payload
 
 
 @app.get("/api/topic-evolution")
 async def legacy_topic_evolution(request: Request) -> dict[str, Any]:
-    return await topic_evolution(request)
+    return await topic_evolution(request, "personal")
 
 
 @app.post("/api/v1/search/keyword")
 async def keyword_search(request: Request, body: SearchRequest) -> dict[str, Any]:
-    dataset = await _user_dataset(request, _actor(request))
+    dataset = await _scope_dataset(request, _actor(request), body.scope)
     graph = None if request.app.state.settings.isolation_enabled else request.app.state.graph
-    return await asyncio.to_thread(
+    payload = await asyncio.to_thread(
         _keyword_search, dataset, graph, body.query, body.limit
     )
+    payload["scope"] = body.scope
+    return payload
 
 
 @app.get("/api/search")
@@ -420,8 +476,10 @@ async def legacy_keyword_search(
 
 @app.post("/api/v1/search/semantic")
 async def semantic_search(request: Request, body: SearchRequest) -> dict[str, Any]:
-    dataset = await _user_dataset(request, _actor(request))
-    return await asyncio.to_thread(dataset.semantic_search, body.query, body.limit)
+    dataset = await _scope_dataset(request, _actor(request), body.scope)
+    payload = await asyncio.to_thread(dataset.semantic_search, body.query, body.limit)
+    payload["scope"] = body.scope
+    return payload
 
 
 @app.get("/api/semantic-search")
@@ -436,13 +494,15 @@ async def legacy_semantic_search(
 
 @app.post("/api/v1/graph/explore")
 async def graph_explore(request: Request, body: GraphRequest) -> dict[str, Any]:
-    dataset = await _user_dataset(request, _actor(request))
-    return await asyncio.to_thread(
+    dataset = await _scope_dataset(request, _actor(request), body.scope)
+    payload = await asyncio.to_thread(
         dataset.graph_explore,
         query=body.query,
         topic_id=body.topic_id,
         limit=body.limit,
     )
+    payload["scope"] = body.scope
+    return payload
 
 
 @app.post("/api/v1/analytics/overview")
@@ -450,18 +510,29 @@ async def analytics_overview(request: Request, body: AnalyticsRequest) -> dict[s
     actor = _actor(request)
     settings: Settings = request.app.state.settings
     repository: LiteratureRepository = request.app.state.repo
-    dataset = await _user_dataset(request, actor)
+    dataset = await _scope_dataset(request, actor, body.scope)
     global_revision = int(getattr(request.app.state, "revision", 0))
-    library_revision = global_revision
-    if settings.isolation_enabled and repository.available:
+    if body.scope == "public":
+        public_revision = (
+            await asyncio.to_thread(repository.get_public_revision)
+            if repository.available
+            else 0
+        )
+        dataset_revision = public_revision
+        library_revision = public_revision
+    elif settings.isolation_enabled and repository.available:
+        dataset_revision = global_revision
         library_revision = await asyncio.to_thread(repository.get_user_revision, actor.user_id)
+    else:
+        dataset_revision = global_revision
+        library_revision = global_revision
     return await asyncio.to_thread(
         build_analytics_overview,
         dataset,
         topic_id=body.topic_id,
         from_year=body.from_year,
-        scope="current_user" if settings.isolation_enabled else "global",
-        dataset_revision=global_revision,
+        scope=body.scope,
+        dataset_revision=dataset_revision,
         library_revision=library_revision,
     )
 
@@ -471,9 +542,13 @@ async def context(
     request: Request,
     topic: str = Query(default="", max_length=300),
     k: int = Query(default=8, ge=1, le=20),
+    scope: Scope = Query(default="personal"),
 ) -> dict[str, Any]:
-    dataset = await _user_dataset(request, _actor(request))
-    return await asyncio.to_thread(dataset.build_context, topic, k)
+    dataset = await _scope_dataset(request, _actor(request), scope)
+    payload = await asyncio.to_thread(dataset.build_context, topic, k)
+    if isinstance(payload, dict):
+        payload["scope"] = scope
+    return payload
 
 
 @app.get("/api/context")
@@ -482,13 +557,13 @@ async def legacy_context(
     topic: str = Query(default="", max_length=300),
     k: int = Query(default=8, ge=1, le=20),
 ) -> dict[str, Any]:
-    return await context(request, topic, k)
+    return await context(request, topic, k, "personal")
 
 
 @app.post("/api/v1/survey-draft")
 async def survey_draft(request: Request, body: SurveyRequest) -> dict[str, Any]:
     actor = _actor(request)
-    dataset = await _user_dataset(request, actor)
+    dataset = await _scope_dataset(request, actor, body.scope)
     llm: LlmConfig = request.app.state.llm
     history: HistoryStore = request.app.state.history
     try:
@@ -504,6 +579,7 @@ async def survey_draft(request: Request, body: SurveyRequest) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     draft["id"] = None
     draft["saved"] = False
+    draft["scope"] = body.scope
     if body.save and history.available:
         try:
             draft["id"] = await asyncio.to_thread(

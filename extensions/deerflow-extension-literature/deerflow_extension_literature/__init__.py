@@ -102,6 +102,13 @@ def _optional_integer(
     return value
 
 
+def _scope(payload: Mapping[str, Any]) -> str:
+    value = payload.get("scope", "personal")
+    if value not in {"personal", "public"}:
+        raise ValueError("Invalid field: scope")
+    return value
+
+
 def _live_sources(payload: Mapping[str, Any]) -> list[str]:
     value = payload.get("sources")
     if value is None:
@@ -229,14 +236,16 @@ class LiteratureClient:
                 timeout=timeout,
             )
 
+        scope = _scope(payload)
+        scope_query = urllib.parse.urlencode({"scope": scope})
         if name == "overview":
-            return await call("GET", "/api/v1/overview")
+            return await call("GET", f"/api/v1/overview?{scope_query}")
         if name == "health":
             return await call("GET", "/health")
         if name == "topic_evolution":
-            return await call("GET", "/api/v1/topics/evolution")
+            return await call("GET", f"/api/v1/topics/evolution?{scope_query}")
         if name == "topics":
-            return await call("GET", "/api/v1/topics")
+            return await call("GET", f"/api/v1/topics?{scope_query}")
         if name == "keyword_search":
             return await call(
                 "POST",
@@ -244,6 +253,7 @@ class LiteratureClient:
                 {
                     "query": _text(payload, "query", 500, required=True),
                     "limit": _integer(payload, "limit", 10, 1, 50),
+                    "scope": scope,
                 },
             )
         if name == "semantic_search":
@@ -253,6 +263,7 @@ class LiteratureClient:
                 {
                     "query": _text(payload, "query", 500, required=True),
                     "limit": _integer(payload, "limit", 10, 1, 50),
+                    "scope": scope,
                 },
             )
         if name == "live_paper_search":
@@ -283,7 +294,7 @@ class LiteratureClient:
                 timeout=self.live_search_timeout,
             )
         if name == "analytics_overview":
-            request_payload: dict[str, Any] = {}
+            request_payload: dict[str, Any] = {"scope": scope}
             selected_topic = _optional_topic_id(payload)
             selected_year = _optional_integer(payload, "from_year", 1900, 2100)
             if selected_topic is not None:
@@ -303,6 +314,7 @@ class LiteratureClient:
                     "query": _text(payload, "query", 500),
                     "topic_id": _optional_topic_id(payload),
                     "limit": _integer(payload, "limit", 36, 12, 60),
+                    "scope": scope,
                 },
             )
         if name == "generate_survey":
@@ -315,6 +327,7 @@ class LiteratureClient:
                     "focus": _text(payload, "focus", 1000),
                     "style": _text(payload, "style", 80) or "comprehensive",
                     "save": True,
+                    "scope": scope,
                 },
                 timeout=min(self.timeout, 28.0),
             )

@@ -42,9 +42,14 @@ class HistoryStore:
                         prompt_for_copy TEXT NOT NULL,
                         structured JSONB NOT NULL,
                         papers JSONB NOT NULL,
+                        scope TEXT NOT NULL DEFAULT 'personal',
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                     )
                     """
+                )
+                cursor.execute(
+                    "ALTER TABLE literature_survey_drafts "
+                    "ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'personal'"
                 )
                 cursor.execute(
                     "CREATE INDEX IF NOT EXISTS idx_literature_survey_owner_created "
@@ -76,8 +81,8 @@ class HistoryStore:
                 """
                 INSERT INTO literature_survey_drafts
                     (id, owner, topic, k, dry_run, model, error, draft_markdown,
-                     prompt_for_copy, structured, papers)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                     prompt_for_copy, structured, papers, scope)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     draft_id,
@@ -91,6 +96,7 @@ class HistoryStore:
                     str(draft.get("promptForCopy", "")),
                     Jsonb(draft.get("structured", {})),
                     Jsonb(draft.get("papers", [])),
+                    str(draft.get("scope") or "personal"),
                 ),
             )
         return draft_id
@@ -100,7 +106,7 @@ class HistoryStore:
             cursor.execute(
                 """
                 SELECT id, topic, k, dry_run, model, error,
-                       LEFT(draft_markdown, 420) AS preview, created_at
+                       LEFT(draft_markdown, 420) AS preview, scope, created_at
                 FROM literature_survey_drafts
                 WHERE owner = %s
                 ORDER BY created_at DESC
@@ -118,7 +124,8 @@ class HistoryStore:
                 "model": row[4],
                 "error": row[5],
                 "preview": row[6],
-                "createdAt": row[7].isoformat() if row[7] else None,
+                "scope": row[7] or "personal",
+                "createdAt": row[8].isoformat() if row[8] else None,
             }
             for row in rows
         ]
@@ -128,7 +135,7 @@ class HistoryStore:
             cursor.execute(
                 """
                 SELECT id, owner, topic, k, dry_run, model, error,
-                       draft_markdown, prompt_for_copy, structured, papers, created_at
+                       draft_markdown, prompt_for_copy, structured, papers, scope, created_at
                 FROM literature_survey_drafts
                 WHERE owner = %s AND id = %s
                 """,
@@ -148,5 +155,6 @@ class HistoryStore:
             "promptForCopy": row[8],
             "structured": row[9],
             "papers": row[10],
-            "createdAt": row[11].isoformat() if row[11] else None,
+            "scope": row[11] or "personal",
+            "createdAt": row[12].isoformat() if row[12] else None,
         }

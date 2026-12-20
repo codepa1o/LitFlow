@@ -85,6 +85,8 @@ class LiteratureRepository:
                 subdomain TEXT NOT NULL DEFAULT '',
                 content_hash TEXT NOT NULL DEFAULT '',
                 raw_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+                public_pool BOOLEAN NOT NULL DEFAULT FALSE,
+                public_at TIMESTAMPTZ,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
@@ -93,6 +95,10 @@ class LiteratureRepository:
             "CREATE INDEX IF NOT EXISTS idx_literature_papers_source ON literature_papers (source)",
             "CREATE INDEX IF NOT EXISTS idx_literature_papers_title_hash ON literature_papers (title_hash)",
             "ALTER TABLE literature_papers ADD COLUMN IF NOT EXISTS pdf_url TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE literature_papers ADD COLUMN IF NOT EXISTS public_pool BOOLEAN NOT NULL DEFAULT FALSE",
+            "ALTER TABLE literature_papers ADD COLUMN IF NOT EXISTS public_at TIMESTAMPTZ",
+            "CREATE INDEX IF NOT EXISTS idx_literature_papers_public_pool "
+            "ON literature_papers (public_pool, public_at DESC)",
             """
             CREATE TABLE IF NOT EXISTS literature_topics (
                 id INTEGER PRIMARY KEY,
@@ -223,6 +229,41 @@ class LiteratureRepository:
             with self.connect() as connection, connection.cursor() as cursor:
                 for statement in statements:
                     cursor.execute(statement)
+                cursor.execute(
+                    "SELECT 1 FROM literature_meta WHERE key = 'public_pool_backfill_v1'"
+                )
+                if cursor.fetchone() is None:
+                    cursor.execute(
+                        """
+                        UPDATE literature_papers p
+                        SET public_pool = TRUE,
+                            public_at = COALESCE(p.public_at, p.created_at)
+                        WHERE p.public_pool = FALSE
+                          AND NOT EXISTS (
+                              SELECT 1
+                              FROM literature_user_papers up
+                              WHERE up.paper_id = p.id
+                          )
+                        """
+                    )
+                    cursor.execute(
+                        """
+                        INSERT INTO literature_meta (key, value)
+                        VALUES ('public_revision', '1'::jsonb)
+                        ON CONFLICT (key) DO UPDATE SET
+                            value = to_jsonb(
+                                COALESCE((literature_meta.value #>> '{}')::bigint, 0) + 1
+                            ),
+                            updated_at = NOW()
+                        """
+                    )
+                    cursor.execute(
+                        """
+                        INSERT INTO literature_meta (key, value)
+                        VALUES ('public_pool_backfill_v1', 'true'::jsonb)
+                        ON CONFLICT (key) DO NOTHING
+                        """
+                    )
                 apply_schema_comments(cursor, CORE_SCHEMA_TABLES)
                 for topic_id, name, color in TOPIC_SPECS:
                     cursor.execute(
@@ -286,11 +327,14 @@ class LiteratureRepository:
                     INSERT INTO literature_papers
                         (id, dedup_key, doi, title, title_hash, abstract, authors, authors_json,
                          citations, source, url, year, keywords, keywords_json, venue,
-                         affiliation, author_relation_notes, subdomain, content_hash, raw_payload)
+                         affiliation, author_relation_notes, subdomain, content_hash, raw_payload,
+                         public_pool, public_at)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                            %s, %s, %s, %s)
+                            %s, %s, %s, %s, TRUE, NOW())
                     ON CONFLICT (dedup_key) DO UPDATE
-                    SET title = EXCLUDED.title
+                    SET title = EXCLUDED.title,
+                        public_pool = TRUE,
+                        public_at = COALESCE(literature_papers.public_at, NOW())
                     RETURNING id
                     """,
                     (
@@ -353,6 +397,17 @@ class LiteratureRepository:
                 INSERT INTO literature_meta (key, value)
                 VALUES ('dataset_revision', '1'::jsonb)
                 ON CONFLICT (key) DO NOTHING
+                """
+            )
+            cursor.execute(
+                """
+                INSERT INTO literature_meta (key, value)
+                VALUES ('public_revision', '1'::jsonb)
+                ON CONFLICT (key) DO UPDATE SET
+                    value = to_jsonb(
+                        COALESCE((literature_meta.value #>> '{}')::bigint, 0) + 1
+                    ),
+                    updated_at = NOW()
                 """
             )
 
@@ -426,6 +481,49 @@ class LiteratureRepository:
                 ],
             }
         return {"papers": papers, "evolution": evolution}
+
+    def load_public_snapshot(self) -> dict[str, Any]:
+        if not self.available:
+            raise RuntimeError("PostgreSQL repository is not available")
+        with self.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT p.id, p.title, p.abstract, p.authors, p.citations, p.source,
+                       p.url, p.year, p.keywords, p.venue, p.affiliation,
+                       p.author_relation_notes, p.subdomain, p.doi, p.pdf_url,
+                       t.topic_id, t.probability, p.public_at
+                FROM literature_papers p
+                LEFT JOIN literature_paper_topics t ON t.paper_id = p.id
+                WHERE p.public_pool = TRUE
+                ORDER BY COALESCE(p.public_at, p.created_at), p.id
+                """
+            )
+            papers = [
+                {
+                    "id": row[0],
+                    "title": row[1],
+                    "abstract": row[2],
+                    "authors": row[3],
+                    "citations": row[4],
+                    "source": row[5],
+                    "url": row[6],
+                    "year": row[7],
+                    "keywords": row[8],
+                    "venue": row[9],
+                    "affiliationText": row[10],
+                    "authorRelationNotes": row[11],
+                    "subdomain": row[12],
+                    "doi": row[13],
+                    "pdfUrl": row[14],
+                    "topicId": row[15],
+                    "membership": row[16],
+                    "addedAt": row[17],
+                    "addedVia": "public_pool",
+                    "sourceQuery": "",
+                }
+                for row in cursor.fetchall()
+            ]
+        return {"papers": papers, "evolution": None, "deriveEvolution": True}
 
     def load_user_snapshot(self, user_id: str) -> dict[str, Any]:
         if not self.available:
@@ -525,8 +623,26 @@ class LiteratureRepository:
             logger.warning("Failed to read paper metadata revision: %s", exc)
             return 0
 
+    def get_public_revision(self) -> int:
+        if not self.available:
+            return 0
+        try:
+            with self.connect() as connection, connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT (value #>> '{}')::bigint FROM literature_meta "
+                    "WHERE key = 'public_revision'"
+                )
+                row = cursor.fetchone()
+            return int(row[0]) if row and row[0] is not None else 0
+        except Exception as exc:
+            logger.warning("Failed to read public pool revision: %s", exc)
+            return 0
+
     def get_user_cache_stamp(self, user_id: str) -> tuple[int, int]:
         return self.get_user_revision(user_id), self.get_canonical_revision()
+
+    def get_public_cache_stamp(self) -> int:
+        return self.get_public_revision()
 
     def list_user_papers(self, user_id: str, limit: int = 100) -> list[dict[str, Any]]:
         if not self.available:
@@ -675,6 +791,7 @@ class LiteratureRepository:
         source_query: str = "",
         source_thread_id: str = "",
         source_run_id: str = "",
+        public_pool: bool = False,
     ) -> dict[str, int]:
         from psycopg.types.json import Jsonb
 
@@ -685,6 +802,7 @@ class LiteratureRepository:
         skipped = 0
         touched_library = False
         touched_canonical = False
+        touched_public = False
         with self.connect() as connection, connection.cursor() as cursor:
             for paper in papers:
                 title = str(paper.get("title") or "").strip()
@@ -705,9 +823,10 @@ class LiteratureRepository:
                     INSERT INTO literature_papers
                         (id, dedup_key, doi, title, title_hash, abstract, authors, authors_json,
                          citations, source, url, pdf_url, year, keywords, keywords_json, venue,
-                         affiliation, author_relation_notes, subdomain, content_hash, raw_payload)
+                         affiliation, author_relation_notes, subdomain, content_hash, raw_payload,
+                         public_pool, public_at)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                            %s, %s, %s, %s, %s)
+                            %s, %s, %s, %s, %s, %s, CASE WHEN %s THEN NOW() ELSE NULL END)
                     ON CONFLICT (dedup_key) DO UPDATE SET
                         doi = EXCLUDED.doi,
                         title = EXCLUDED.title,
@@ -728,8 +847,13 @@ class LiteratureRepository:
                         subdomain = EXCLUDED.subdomain,
                         content_hash = EXCLUDED.content_hash,
                         raw_payload = EXCLUDED.raw_payload,
+                        public_pool = literature_papers.public_pool OR EXCLUDED.public_pool,
+                        public_at = CASE
+                            WHEN literature_papers.public_pool THEN literature_papers.public_at
+                            ELSE EXCLUDED.public_at
+                        END,
                         updated_at = NOW()
-                    RETURNING id, (xmax = 0) AS inserted
+                    RETURNING id, (xmax = 0) AS inserted, public_pool
                     """,
                     (
                         paper_id,
@@ -753,10 +877,13 @@ class LiteratureRepository:
                         str(paper.get("subdomain") or ""),
                         str(paper.get("content_hash") or ""),
                         Jsonb(paper.get("raw_payload") or {}),
+                        bool(public_pool),
+                        bool(public_pool),
                     ),
                 )
-                stored_id, was_inserted = cursor.fetchone()
+                stored_id, was_inserted, stored_public = cursor.fetchone()
                 touched_canonical = True
+                touched_public = touched_public or bool(stored_public)
                 topic_id = paper.get("topic_id")
                 if topic_id is not None:
                     cursor.execute(
@@ -831,6 +958,18 @@ class LiteratureRepository:
                     """
                     INSERT INTO literature_meta (key, value)
                     VALUES ('papers_revision', '1'::jsonb)
+                    ON CONFLICT (key) DO UPDATE SET
+                        value = to_jsonb(
+                            COALESCE((literature_meta.value #>> '{}')::bigint, 0) + 1
+                        ),
+                        updated_at = NOW()
+                    """
+                )
+            if touched_public:
+                cursor.execute(
+                    """
+                    INSERT INTO literature_meta (key, value)
+                    VALUES ('public_revision', '1'::jsonb)
                     ON CONFLICT (key) DO UPDATE SET
                         value = to_jsonb(
                             COALESCE((literature_meta.value #>> '{}')::bigint, 0) + 1

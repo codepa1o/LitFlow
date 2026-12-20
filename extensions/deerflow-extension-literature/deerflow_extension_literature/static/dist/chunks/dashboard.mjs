@@ -464,7 +464,7 @@ function qualityPanel(items) {
 }
 
 function channelLabel(value) {
-  const labels = { live_search: "实时检索", ingest: "定时采集", import: "导入", migration: "迁移", seed: "种子数据", web: "网页检索" };
+  const labels = { live_search: "实时检索", ingest: "定时采集", import: "导入", migration: "迁移", seed: "种子数据", web: "网页检索", public_pool: "公共池收录" };
   return labels[value] || value || "未记录";
 }
 
@@ -472,6 +472,7 @@ export function createAnalyticsDashboard(options) {
   const { icon, l, numberFormat, callBackend, signal } = options;
   const root = make("div", { className: "dash-root" });
   const filters = { topic_id: null, from_year: null };
+  let currentScope = options.scope === "public" ? "public" : "personal";
   let data = null;
   let stamp = "";
   let active = false;
@@ -481,10 +482,11 @@ export function createAnalyticsDashboard(options) {
   let pollTimer = null;
   const POLL_MS = 8000;
 
+  const titleSubtitle = make("p", { text: l("从个人文献库中实时汇聚主题、影响力、合作网络与研究热点。", "A live view of topics, impact, collaboration and emerging terms in your library.") });
   const titleBlock = make("div", { className: "dash-command-title" }, [
     make("span", { className: "dash-eyebrow" }, [icon("sparkles", 14), make("span", { text: l("RESEARCH PULSE", "RESEARCH PULSE") })]),
     make("h3", { text: l("研究数据总览", "Research overview") }),
-    make("p", { text: l("从个人文献库中实时汇聚主题、影响力、合作网络与研究热点。", "A live view of topics, impact, collaboration and emerging terms in your library.") }),
+    titleSubtitle,
   ]);
   const liveDot = make("span", { className: "dash-live-dot" });
   const liveText = make("span", { text: l("正在同步", "Syncing") });
@@ -555,6 +557,10 @@ export function createAnalyticsDashboard(options) {
   }
 
   function render(dataValue) {
+    const isPublic = dataValue.scope === "public";
+    titleSubtitle.textContent = isPublic
+      ? l("汇聚公共文献池中的主题、影响力、合作网络与研究热点。", "A live view of topics, impact, collaboration and emerging terms in the public pool.")
+      : l("从个人文献库中实时汇聚主题、影响力、合作网络与研究热点。", "A live view of topics, impact, collaboration and emerging terms in your library.");
     const k = dataValue.kpis;
     const topicRows = dataValue.topics || [];
     const maxAuthorPapers = Math.max(...(dataValue.authors || []).map((item) => item.papers), 1);
@@ -620,10 +626,10 @@ export function createAnalyticsDashboard(options) {
       clear(content, skeleton);
     }
     try {
-      const result = await callBackend("analytics_overview", { ...filters });
+      const result = await callBackend("analytics_overview", { ...filters, scope: currentScope });
       if (currentRequest !== requestId || (signal && signal.aborted)) return;
       notice.hidden = true;
-      const nextStamp = [result.datasetRevision, result.libraryRevision, result.appliedFilters?.topicId, result.appliedFilters?.fromYear].join(":");
+      const nextStamp = [result.scope, result.datasetRevision, result.libraryRevision, result.appliedFilters?.topicId, result.appliedFilters?.fromYear].join(":");
       const changed = stamp && nextStamp !== stamp;
       data = result;
       stamp = nextStamp;
@@ -635,7 +641,7 @@ export function createAnalyticsDashboard(options) {
         void content.offsetWidth;
         content.classList.add("dash-refresh-flash");
       }
-      const stampText = "R" + result.libraryRevision + " · D" + result.datasetRevision;
+      const stampText = (result.scope === "public" ? "PUBLIC · " : "MY · ") + "R" + result.libraryRevision + " · D" + result.datasetRevision;
       updatedText.textContent = (changed ? l("发现新数据 · ", "New data · ") : "") + formatUpdated(result.generatedAt) + " · " + stampText;
       liveText.textContent = l("实时分析", "Live analytics");
       notice.hidden = true;
@@ -681,6 +687,28 @@ export function createAnalyticsDashboard(options) {
     return result;
   };
 
+  function setScope(nextScope) {
+    const normalized = nextScope === "public" ? "public" : "personal";
+    if (normalized === currentScope) return Promise.resolve();
+    currentScope = normalized;
+    filters.topic_id = null;
+    filters.from_year = null;
+    topicFilter.value = "";
+    rangeFilter.value = "all";
+    data = null;
+    stamp = "";
+    requestId += 1;
+    loading = false;
+    lastFetchAt = 0;
+    refreshBtn.disabled = false;
+    refreshIcon.classList.remove("dash-spinning");
+    liveDot.classList.remove("syncing");
+    updatedText.textContent = l("切换文献范围…", "Switching literature scope…");
+    notice.hidden = true;
+    clear(content);
+    return active ? load(true) : Promise.resolve();
+  }
+
   refreshBtn.addEventListener("click", () => void load(true), { signal });
   toggle.addEventListener("click", () => {
     autoRefresh = !autoRefresh;
@@ -706,5 +734,5 @@ export function createAnalyticsDashboard(options) {
   }, { signal });
   signal?.addEventListener("abort", stopTimer, { once: true });
 
-  return { element: root, load: () => load(false), setActive };
+  return { element: root, load: () => load(false), setActive, setScope };
 }

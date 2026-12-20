@@ -23,8 +23,9 @@ class FakeRepository:
     def __init__(self) -> None:
         self.papers: list[dict[str, Any]] = []
 
-    def upsert_papers(self, papers: list[dict[str, Any]]) -> dict[str, int]:
+    def upsert_papers(self, papers: list[dict[str, Any]], **kwargs: Any) -> dict[str, int]:
         self.papers = papers
+        self.upsert_kwargs = kwargs
         return {"inserted": len(papers), "updated": 0, "skipped": 0}
 
 
@@ -153,6 +154,7 @@ def test_live_search_filters_merges_and_persists(monkeypatch) -> None:
         "skipped": 0,
         "datasetRevision": 41,
     }
+    assert repository.upsert_kwargs["public_pool"] is True
     assert repository.papers[0]["pdf_url"] == "https://oa.example/graphrag.pdf"
     assert repository.papers[0]["raw_payload"]["live_search"]["sources"] == [
         "openalex",

@@ -126,6 +126,7 @@ def test_live_search_membership_uses_owner(monkeypatch: pytest.MonkeyPatch) -> N
 
     assert repository.upsert_kwargs["user_id"] == "user-a"
     assert repository.upsert_kwargs["added_via"] == "live_search"
+    assert repository.upsert_kwargs["public_pool"] is False
     assert repository.history is not None
     assert repository.history["user_id"] == "user-a"
     assert result["persistence"]["libraryRevision"] == 7

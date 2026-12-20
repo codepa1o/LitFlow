@@ -157,6 +157,7 @@ class IngestionPipeline:
             if self.repository is not None and self.repository.available:
                 persisted = self.repository.upsert_papers(
                     records,
+                    public_pool=not bool(user_id),
                     **(
                         {
                             "user_id": user_id,

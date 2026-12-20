@@ -27,3 +27,16 @@ def test_analytics_filters_are_scoped() -> None:
     assert result["kpis"]["papers"] == sum(1 for p in dataset.papers if p.topic_id == topic.id and p.year is not None and p.year >= 2024)
     assert all(row["id"] == topic.id for row in result["topics"])
     assert len(result["facets"]["topics"]) == len(dataset.topics)
+
+
+def test_analytics_reports_public_scope_and_revision() -> None:
+    dataset = LiteratureDataset(get_settings())
+    result = build_analytics_overview(
+        dataset,
+        scope="public",
+        dataset_revision=12,
+        library_revision=12,
+    )
+    assert result["scope"] == "public"
+    assert result["datasetRevision"] == 12
+    assert result["libraryRevision"] == 12
