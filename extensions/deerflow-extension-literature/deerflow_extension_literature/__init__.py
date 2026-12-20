@@ -623,7 +623,7 @@ def _make_tools(client: LiteratureClient) -> tuple[ModelTool, ...]:
     )
 
 
-@extension(api="0.2.11", name="literature")
+@extension(api="0.2.9", name="literature")
 def install(registry, config):
     enabled = config.get("enabled", True)
     if type(enabled) is not bool:

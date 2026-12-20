@@ -3,7 +3,7 @@ name = "deerflow-extension-literature"
 version = "0.1.0"
 description = "Literature knowledge graph workbench and agent tools for LitFlow"
 requires-python = ">=3.12"
-dependencies = ["deerflow-extension-api>=0.2.11,<0.3"]
+dependencies = ["deerflow-extension-api>=0.2.9,<0.3"]
 
 [project.entry-points."deerflow.extensions"]
 literature = "deerflow_extension_literature:install"
