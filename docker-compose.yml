@@ -59,6 +59,14 @@ services:
     ports:
       - "127.0.0.1:8090:8090"
     environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      HTTP_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      HTTPS_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      ALL_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      http_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
+      https_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
+      NO_PROXY: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis
+      no_proxy: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis
       LITERATURE_ROOT: /app
       LITERATURE_DATA_DIR: /app/data
       NEO4J_URI: bolt://neo4j:7687
@@ -119,6 +127,14 @@ services:
     restart: unless-stopped
     command: ["python", "-m", "app.worker"]
     environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      HTTP_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      HTTPS_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      ALL_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      http_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
+      https_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
+      NO_PROXY: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis
+      no_proxy: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis
       LITERATURE_ROOT: /app
       LITERATURE_DATA_DIR: /app/data
       NEO4J_URI: bolt://neo4j:7687
@@ -180,6 +196,14 @@ services:
     restart: unless-stopped
     stop_grace_period: 90s
     environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      HTTP_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      HTTPS_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      ALL_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      http_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
+      https_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
+      NO_PROXY: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis
+      no_proxy: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis
       CI: "true"
       DEER_FLOW_PROJECT_ROOT: /app
       DEER_FLOW_HOME: /app/backend/.deer-flow

@@ -4,24 +4,16 @@ config_version: 69
 
 models:
   - name: deepseek-flash
-    display_name: DeepSeek Flash (Yulan)
+    display_name: DeepSeek Chat
     use: deerflow.models.patched_deepseek:PatchedChatDeepSeek
-    model: deepseek-flash
-    api_base: https://ys-cn.yulan-ai.com/v1
-    api_key: $YULAN_API_KEY
+    model: deepseek-chat
+    api_base: https://api.deepseek.com/v1
+    api_key: $DEEPSEEK_API_KEY
     timeout: 600.0
     max_retries: 2
     max_tokens: 8192
     supports_vision: false
-    supports_thinking: true
-    when_thinking_enabled:
-      extra_body:
-        thinking:
-          type: enabled
-    when_thinking_disabled:
-      extra_body:
-        thinking:
-          type: disabled
+    supports_thinking: false
 
 tool_groups:
   - name: web
