@@ -1,0 +1,6 @@
+*
+!branding/
+!branding/**
+!extensions/
+!extensions/deerflow-extension-literature/
+!extensions/deerflow-extension-literature/**

@@ -12,6 +12,24 @@ def _env_bool(name: str, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _env_float(name: str, default: float, minimum: float, maximum: float) -> float:
+    raw = os.getenv(name)
+    try:
+        value = float(raw) if raw not in (None, "") else default
+    except ValueError:
+        value = default
+    return max(minimum, min(value, maximum))
+
+
+def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    raw = os.getenv(name)
+    try:
+        value = int(raw) if raw not in (None, "") else default
+    except ValueError:
+        value = default
+    return max(minimum, min(value, maximum))
+
+
 @dataclass(frozen=True)
 class Settings:
     root: Path
@@ -28,6 +46,9 @@ class Settings:
     neo4j_password: str
     neo4j_enabled: bool
     database_url: str
+    isolation_enabled: bool
+    auth_secret: str
+    auth_token_ttl_seconds: int
     llm_timeout_seconds: float
     cors_origins: tuple[str, ...]
     dataset_refresh_seconds: float
@@ -38,6 +59,11 @@ class Settings:
     ingest_max_results: int
     ingest_per_query_limit: int
     ingest_queries: tuple[str, ...]
+    live_search_http_timeout_seconds: float
+    live_search_total_timeout_seconds: float
+    live_search_max_attempts: int
+    live_search_backoff_seconds: float
+    live_search_arxiv_min_interval_seconds: float
 
     def topic_evolution_path(self) -> Path:
         return self.evolution_path
@@ -74,6 +100,9 @@ def get_settings() -> Settings:
         neo4j_password=os.getenv("NEO4J_PASSWORD", ""),
         neo4j_enabled=_env_bool("NEO4J_ENABLED", True),
         database_url=os.getenv("DATABASE_URL", "").strip(),
+        isolation_enabled=_env_bool("LITERATURE_ISOLATION_ENABLED", True),
+        auth_secret=os.getenv("LITERATURE_AUTH_SECRET", "").strip(),
+        auth_token_ttl_seconds=_env_int("LITERATURE_AUTH_TOKEN_TTL_SECONDS", 60, 5, 300),
         llm_timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "25")),
         cors_origins=origins,
         dataset_refresh_seconds=float(os.getenv("DATASET_REFRESH_SECONDS", "10")),
@@ -94,5 +123,35 @@ def get_settings() -> Settings:
             item.strip()
             for item in os.getenv("INGEST_QUERIES", "").split("|")
             if item.strip()
+        ),
+        live_search_http_timeout_seconds=_env_float(
+            "LIVE_SEARCH_HTTP_TIMEOUT_SECONDS",
+            7.0,
+            1.0,
+            15.0,
+        ),
+        live_search_total_timeout_seconds=_env_float(
+            "LIVE_SEARCH_TOTAL_TIMEOUT_SECONDS",
+            18.0,
+            2.0,
+            24.0,
+        ),
+        live_search_max_attempts=_env_int(
+            "LIVE_SEARCH_MAX_ATTEMPTS",
+            2,
+            1,
+            4,
+        ),
+        live_search_backoff_seconds=_env_float(
+            "LIVE_SEARCH_BACKOFF_SECONDS",
+            1.0,
+            0.0,
+            5.0,
+        ),
+        live_search_arxiv_min_interval_seconds=_env_float(
+            "LIVE_SEARCH_ARXIV_MIN_INTERVAL_SECONDS",
+            3.0,
+            0.0,
+            10.0,
         ),
     )

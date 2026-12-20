@@ -6,6 +6,8 @@ import re
 import xml.etree.ElementTree as ET
 from typing import Any
 
+import httpx
+
 from ..dataset import clean_text, safe_int
 from .http import RetryHttpClient
 from .models import normalize_doi
@@ -17,6 +19,11 @@ _JATS_TAG = re.compile(r"<[^>]+>")
 
 def _strip_markup(value: Any) -> str:
     return clean_text(html.unescape(_JATS_TAG.sub(" ", str(value or ""))))
+
+
+def _safe_http_url(value: Any) -> str:
+    url = clean_text(value)
+    return url if url.startswith(("http://", "https://")) else ""
 
 
 def _reconstruct_openalex_abstract(inverted: dict[str, list[int]] | None) -> str:
@@ -53,6 +60,9 @@ class SourceAdapter:
         query: str,
         limit: int,
         offset: int = 0,
+        *,
+        from_year: int | None = None,
+        to_year: int | None = None,
     ) -> list[dict[str, Any]]:
         raise NotImplementedError
 
@@ -68,17 +78,32 @@ class ArxivSource(SourceAdapter):
         query: str,
         limit: int,
         offset: int = 0,
+        *,
+        from_year: int | None = None,
+        to_year: int | None = None,
     ) -> list[dict[str, Any]]:
-        response = http.get(
-            self.endpoint,
-            params={
-                "search_query": f'all:"{query}"',
-                "start": max(0, offset),
-                "max_results": max(1, min(limit, 100)),
-                "sortBy": "submittedDate",
-                "sortOrder": "descending",
-            },
-        )
+        search_query = f'all:"{query}"'
+        if from_year or to_year:
+            start = f"{from_year or 1900}01010000"
+            end = f"{to_year or 2100}12312359"
+            search_query = f"{search_query} AND submittedDate:[{start} TO {end}]"
+        try:
+            response = http.get(
+                self.endpoint,
+                params={
+                    "search_query": search_query,
+                    "start": max(0, offset),
+                    "max_results": max(1, min(limit, 100)),
+                    "sortBy": "submittedDate",
+                    "sortOrder": "descending",
+                },
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                raise RuntimeError(
+                    "arXiv rate limited the request (HTTP 429); retry later"
+                ) from exc
+            raise
         root = ET.fromstring(response.text)
         items: list[dict[str, Any]] = []
         for entry in root.findall(f"{ATOM}entry"):
@@ -97,14 +122,21 @@ class ArxivSource(SourceAdapter):
                 for category in entry.findall(f"{ATOM}category")
             ]
             doi = clean_text(entry.findtext(f"{ARXIV}doi") or "")
+            url = _safe_http_url(url)
+            arxiv_id = url.rsplit("/abs/", 1)[-1] if "/abs/" in url else ""
+            pdf_url = f"https://arxiv.org/pdf/{arxiv_id}.pdf" if arxiv_id else ""
             items.append(
                 {
                     "title": title,
                     "abstract": summary,
                     "authors": [author for author in authors if author],
-                    "citations": 0,
+                    "citations": None,
+                    "citations_known": False,
                     "source": "arXiv",
                     "url": url,
+                    "pdf_url": _safe_http_url(pdf_url),
+                    "source_id": arxiv_id,
+                    "arxiv_id": arxiv_id,
                     "year": safe_int(published[:4]),
                     "keywords": [item for item in categories if item],
                     "venue": "arXiv",
@@ -126,16 +158,37 @@ class OpenAlexSource(SourceAdapter):
         query: str,
         limit: int,
         offset: int = 0,
+        *,
+        from_year: int | None = None,
+        to_year: int | None = None,
     ) -> list[dict[str, Any]]:
         page_size = max(1, min(limit, 200))
+        filters: list[str] = []
+        if from_year is not None:
+            filters.append(f"from_publication_date:{from_year}-01-01")
+        if to_year is not None:
+            filters.append(f"to_publication_date:{to_year}-12-31")
+        params: dict[str, Any] = {
+            "search": query,
+            "per-page": page_size,
+            "page": max(1, offset // page_size + 1),
+            "sort": "relevance_score:desc",
+        }
+        if filters:
+            params["filter"] = ",".join(filters)
+        api_key = clean_text(os.getenv("OPENALEX_API_KEY"))
+        email = clean_text(os.getenv("OPENALEX_EMAIL"))
+        headers: dict[str, str] | None = None
+        if api_key or email:
+            headers = {}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            if email:
+                headers["User-Agent"] = f"LitFlow/1.0 (mailto:{email})"
         response = http.get(
             self.endpoint,
-            params={
-                "search": query,
-                "per-page": page_size,
-                "page": max(1, offset // page_size + 1),
-                "sort": "relevance_score:desc",
-            },
+            params=params,
+            headers=headers,
         )
         payload = response.json()
         items: list[dict[str, Any]] = []
@@ -160,14 +213,22 @@ class OpenAlexSource(SourceAdapter):
                     keywords.append(label)
             location = work.get("primary_location") or {}
             source_info = location.get("source") or {}
+            best_oa_location = work.get("best_oa_location") or {}
+            pdf_url = clean_text(best_oa_location.get("pdf_url")) or clean_text(
+                location.get("pdf_url")
+            )
+            cited_by_count = work.get("cited_by_count")
             items.append(
                 {
                     "title": title,
                     "abstract": clean_text(_reconstruct_openalex_abstract(work.get("abstract_inverted_index"))),
                     "authors": [author for author in authors if author],
-                    "citations": max(0, safe_int(work.get("cited_by_count"), 0) or 0),
+                    "citations": max(0, safe_int(cited_by_count, 0) or 0),
+                    "citations_known": cited_by_count is not None,
                     "source": "OpenAlex",
                     "url": clean_text(location.get("landing_page_url") or work.get("id")),
+                    "pdf_url": _safe_http_url(pdf_url),
+                    "source_id": clean_text(work.get("id")),
                     "year": safe_int(work.get("publication_year")),
                     "keywords": keywords,
                     "venue": clean_text(source_info.get("display_name")),
@@ -189,6 +250,9 @@ class CrossrefSource(SourceAdapter):
         query: str,
         limit: int,
         offset: int = 0,
+        *,
+        from_year: int | None = None,
+        to_year: int | None = None,
     ) -> list[dict[str, Any]]:
         response = http.get(
             self.endpoint,
@@ -261,6 +325,9 @@ class SemanticScholarSource(SourceAdapter):
         query: str,
         limit: int,
         offset: int = 0,
+        *,
+        from_year: int | None = None,
+        to_year: int | None = None,
     ) -> list[dict[str, Any]]:
         api_key = (
             os.getenv("SEMANTIC_SCHOLAR_API_KEY")
@@ -268,22 +335,42 @@ class SemanticScholarSource(SourceAdapter):
             or ""
         ).strip()
         headers = {"x-api-key": api_key} if api_key else None
-        response = http.get(
-            self.endpoint,
-            params={
-                "query": query,
-                "limit": max(1, min(limit, 100)),
-                "offset": max(0, offset),
-                "fields": "title,abstract,authors,year,citationCount,url,venue,externalIds,fieldsOfStudy",
-            },
-            headers=headers,
-        )
+        params: dict[str, Any] = {
+            "query": query,
+            "limit": max(1, min(limit, 100)),
+            "offset": max(0, offset),
+            "fields": "title,abstract,authors,year,publicationDate,citationCount,url,venue,externalIds,fieldsOfStudy,openAccessPdf",
+        }
+        if from_year is not None or to_year is not None:
+            start = from_year if from_year is not None else 1900
+            end = to_year if to_year is not None else 2100
+            params["year"] = f"{start}-{end}"
+        try:
+            response = http.get(
+                self.endpoint,
+                params=params,
+                headers=headers,
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                hint = (
+                    "configure or rotate SEMANTIC_SCHOLAR_API_KEY in the project root .env"
+                    if not api_key
+                    else "the configured key is still being rate-limited; retry later"
+                )
+                raise RuntimeError(
+                    f"Semantic Scholar rate limited the request (HTTP 429): {hint}"
+                ) from exc
+            raise
         payload = response.json()
         items: list[dict[str, Any]] = []
         for paper in payload.get("data") or []:
             title = clean_text(paper.get("title"))
             if not title:
                 continue
+            open_access_pdf = paper.get("openAccessPdf") or {}
+            citation_count = paper.get("citationCount")
+            publication_date = clean_text(paper.get("publicationDate"))
             items.append(
                 {
                     "title": title,
@@ -293,10 +380,13 @@ class SemanticScholarSource(SourceAdapter):
                         for author in (paper.get("authors") or [])
                         if clean_text(author.get("name"))
                     ],
-                    "citations": max(0, safe_int(paper.get("citationCount"), 0) or 0),
+                    "citations": max(0, safe_int(citation_count, 0) or 0),
+                    "citations_known": citation_count is not None,
                     "source": "Semantic Scholar",
                     "url": clean_text(paper.get("url")),
-                    "year": safe_int(paper.get("year")),
+                    "pdf_url": _safe_http_url(open_access_pdf.get("url")),
+                    "source_id": clean_text(paper.get("paperId")),
+                    "year": safe_int(paper.get("year")) or safe_int(publication_date[:4]),
                     "keywords": [
                         clean_text(item)
                         for item in (paper.get("fieldsOfStudy") or [])

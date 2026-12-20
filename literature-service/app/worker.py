@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import signal
 import time
+from pathlib import Path
 from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -47,10 +49,18 @@ def execute_run(
 ) -> None:
     run_id = str(run["id"])
     kind = str(run.get("kind") or "ingest")
+    owner_user_id = run.get("ownerUserId")
     logger.info("Starting job %s (%s)", run_id, kind)
     try:
         if kind == "rebuild_index":
-            result = rebuild_derivatives(settings, repository)
+            if owner_user_id:
+                result = rebuild_derivatives(
+                    settings,
+                    repository,
+                    user_id=str(owner_user_id),
+                )
+            else:
+                result = rebuild_derivatives(settings, repository)
             repository.update_run(
                 run_id,
                 status="succeeded",
@@ -62,23 +72,40 @@ def execute_run(
                 finished_at=True,
             )
         elif kind == "rebuild_graph":
-            snapshot = repository.load_snapshot()
-            dataset = LiteratureDataset(settings, snapshot=snapshot)
-            graph = GraphStore(settings, dataset)
-            try:
-                ok = graph.connect_and_sync(force=True)
-            finally:
-                graph.close()
+            if settings.isolation_enabled:
+                if owner_user_id:
+                    repository.bump_user_revision(str(owner_user_id))
+                ok = True
+                graph_error = ""
+            else:
+                snapshot = repository.load_snapshot()
+                dataset = LiteratureDataset(settings, snapshot=snapshot)
+                graph = GraphStore(settings, dataset)
+                try:
+                    ok = graph.connect_and_sync(force=True)
+                finally:
+                    graph.close()
+                graph_error = "" if ok else graph.last_error
             repository.update_run(
                 run_id,
                 status="succeeded" if ok else "failed",
-                error="" if ok else graph.last_error,
+                error=graph_error,
                 finished_at=True,
             )
         elif kind == "export":
-            snapshot = repository.load_snapshot()
+            if settings.isolation_enabled and not owner_user_id:
+                raise RuntimeError("User-scoped export requires an owning user")
+            snapshot = (
+                repository.load_user_snapshot(str(owner_user_id))
+                if owner_user_id
+                else repository.load_snapshot()
+            )
             dataset = LiteratureDataset(settings, snapshot=snapshot)
-            result = export_all(dataset, settings.export_dir)
+            output_dir: Path = settings.export_dir
+            if owner_user_id:
+                safe_user_id = re.sub(r"[^A-Za-z0-9_.-]", "_", str(owner_user_id))[:120]
+                output_dir = output_dir / "users" / safe_user_id
+            result = export_all(dataset, output_dir)
             repository.update_run(
                 run_id,
                 status="succeeded",
@@ -99,6 +126,8 @@ def execute_run(
                 queries=list(queries) if queries else None,
                 per_query_limit=params.get("per_query_limit"),
                 max_results=params.get("max_results"),
+                user_id=str(owner_user_id) if owner_user_id else None,
+                source_run_id=run_id,
             )
             errors = result.get("errors") or []
             status = "failed" if result.get("fetched", 0) == 0 and errors else "succeeded"

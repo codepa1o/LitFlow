@@ -6,7 +6,7 @@ services:
     container_name: litflow-neo4j
     restart: unless-stopped
     ports:
-      - "127.0.0.1:7475:7474"
+      - "127.0.0.1:${NEO4J_HTTP_PORT:-7475}:7474"
       - "127.0.0.1:7688:7687"
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-litflow_dev_password}
@@ -20,10 +20,10 @@ services:
       test:
         [
           "CMD-SHELL",
-          "cypher-shell -u neo4j -p \"$${NEO4J_AUTH#neo4j/}\" 'RETURN 1' >/dev/null 2>&1 || exit 1",
+          "wget -q --spider http://127.0.0.1:7474/ || exit 1",
         ]
       interval: 10s
-      timeout: 5s
+      timeout: 10s
       retries: 15
       start_period: 30s
     networks:
@@ -65,6 +65,8 @@ services:
       NEO4J_USER: neo4j
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-litflow_dev_password}
       DATABASE_URL: postgresql://litflow:${POSTGRES_PASSWORD:-litflow_dev_password}@postgres:5432/litflow
+      LITERATURE_ISOLATION_ENABLED: ${LITERATURE_ISOLATION_ENABLED:-true}
+      LITERATURE_AUTH_SECRET: ${LITERATURE_AUTH_SECRET:-}
       EXPORT_DIR: /app/output
       LLM_CONFIG_PATH: /app/config/llm_config.properties
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-25}
@@ -76,7 +78,14 @@ services:
       INGEST_MAX_RESULTS: ${INGEST_MAX_RESULTS:-40}
       INGEST_PER_QUERY_LIMIT: ${INGEST_PER_QUERY_LIMIT:-5}
       INGEST_QUERIES: ${INGEST_QUERIES:-}
+      LIVE_SEARCH_HTTP_TIMEOUT_SECONDS: ${LIVE_SEARCH_HTTP_TIMEOUT_SECONDS:-7}
+      LIVE_SEARCH_TOTAL_TIMEOUT_SECONDS: ${LIVE_SEARCH_TOTAL_TIMEOUT_SECONDS:-18}
+      LIVE_SEARCH_MAX_ATTEMPTS: ${LIVE_SEARCH_MAX_ATTEMPTS:-2}
+      LIVE_SEARCH_BACKOFF_SECONDS: ${LIVE_SEARCH_BACKOFF_SECONDS:-1}
+      LIVE_SEARCH_ARXIV_MIN_INTERVAL_SECONDS: ${LIVE_SEARCH_ARXIV_MIN_INTERVAL_SECONDS:-3}
       SEMANTIC_SCHOLAR_API_KEY: ${SEMANTIC_SCHOLAR_API_KEY:-}
+      OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
+      OPENALEX_EMAIL: ${OPENALEX_EMAIL:-}
       LOG_LEVEL: INFO
     volumes:
       - ./data:/app/data:ro
@@ -102,7 +111,6 @@ services:
       start_period: 20s
     networks:
       - litflow
-      - deerflow
 
   litflow-worker:
     build:
@@ -117,6 +125,7 @@ services:
       NEO4J_USER: neo4j
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-litflow_dev_password}
       DATABASE_URL: postgresql://litflow:${POSTGRES_PASSWORD:-litflow_dev_password}@postgres:5432/litflow
+      LITERATURE_ISOLATION_ENABLED: ${LITERATURE_ISOLATION_ENABLED:-true}
       EXPORT_DIR: /app/output
       INGEST_ENABLED: ${INGEST_ENABLED:-true}
       INGEST_SCHEDULE_HOUR: ${INGEST_SCHEDULE_HOUR:-3}
@@ -125,7 +134,14 @@ services:
       INGEST_MAX_RESULTS: ${INGEST_MAX_RESULTS:-40}
       INGEST_PER_QUERY_LIMIT: ${INGEST_PER_QUERY_LIMIT:-5}
       INGEST_QUERIES: ${INGEST_QUERIES:-}
+      LIVE_SEARCH_HTTP_TIMEOUT_SECONDS: ${LIVE_SEARCH_HTTP_TIMEOUT_SECONDS:-7}
+      LIVE_SEARCH_TOTAL_TIMEOUT_SECONDS: ${LIVE_SEARCH_TOTAL_TIMEOUT_SECONDS:-18}
+      LIVE_SEARCH_MAX_ATTEMPTS: ${LIVE_SEARCH_MAX_ATTEMPTS:-2}
+      LIVE_SEARCH_BACKOFF_SECONDS: ${LIVE_SEARCH_BACKOFF_SECONDS:-1}
+      LIVE_SEARCH_ARXIV_MIN_INTERVAL_SECONDS: ${LIVE_SEARCH_ARXIV_MIN_INTERVAL_SECONDS:-3}
       SEMANTIC_SCHOLAR_API_KEY: ${SEMANTIC_SCHOLAR_API_KEY:-}
+      OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
+      OPENALEX_EMAIL: ${OPENALEX_EMAIL:-}
       WORKER_POLL_SECONDS: ${WORKER_POLL_SECONDS:-3}
       LOG_LEVEL: INFO
     volumes:
@@ -139,14 +155,101 @@ services:
     networks:
       - litflow
 
+  litflow-redis:
+    image: redis:7-alpine
+    container_name: litflow-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - litflow
+
+  litflow-gateway:
+    build:
+      context: .
+      dockerfile: branding/gateway.Dockerfile
+      args:
+        DEERFLOW_GATEWAY_IMAGE: ${DEERFLOW_GATEWAY_IMAGE:-deer-flow-dev-gateway:latest}
+    container_name: litflow-gateway
+    restart: unless-stopped
+    stop_grace_period: 90s
+    environment:
+      CI: "true"
+      DEER_FLOW_PROJECT_ROOT: /app
+      DEER_FLOW_HOME: /app/backend/.deer-flow
+      DEER_FLOW_CONFIG_PATH: /app/backend/.deer-flow/config.yaml
+      DEER_FLOW_EXTENSIONS_CONFIG_PATH: /app/backend/.deer-flow/extensions_config.json
+      DEER_FLOW_SKILLS_PATH: /app/skills
+      DEER_FLOW_STREAM_BRIDGE_REDIS_URL: redis://litflow-redis:6379/0
+      DEER_FLOW_CHANNELS_LANGGRAPH_URL: http://litflow-gateway:8001/api
+      DEER_FLOW_CHANNELS_GATEWAY_URL: http://litflow-gateway:8001
+      DEER_FLOW_SANDBOX_HOST: host.docker.internal
+      DEER_FLOW_AUTH_DISABLED: ${DEER_FLOW_AUTH_DISABLED:-0}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
+      DEER_FLOW_DATE_TIMEZONE: ${DEER_FLOW_DATE_TIMEZONE:-Asia/Shanghai}
+      AUTH_TRUSTED_PROXIES: litflow-nginx
+      LITERATURE_AUTH_SECRET: ${LITERATURE_AUTH_SECRET:-}
+      YULAN_API_KEY: ${YULAN_API_KEY:-}
+      LIVE_SEARCH_CLIENT_TIMEOUT_SECONDS: ${LIVE_SEARCH_CLIENT_TIMEOUT_SECONDS:-25}
+      DEER_FLOW_INTERNAL_AUTH_TOKEN: ${DEER_FLOW_INTERNAL_AUTH_TOKEN:-}
+      DEER_FLOW_CREDENTIALS_KEY: ${DEER_FLOW_CREDENTIALS_KEY:-}
+    volumes:
+      - gateway_data:/app/backend/.deer-flow
+      - gateway_skills:/app/skills/custom
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      litflow-redis:
+        condition: service_healthy
+    networks:
+      - litflow
+
+  litflow-frontend:
+    build:
+      context: .
+      dockerfile: branding/frontend.Dockerfile
+      args:
+        DEERFLOW_FRONTEND_IMAGE: ${DEERFLOW_FRONTEND_IMAGE:-deer-flow-dev-frontend:latest}
+    container_name: litflow-frontend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_TELEMETRY_DISABLED: "1"
+      PORT: "3000"
+      DEER_FLOW_INTERNAL_GATEWAY_BASE_URL: http://litflow-gateway:8001
+      DEER_FLOW_AUTH_DISABLED: ${DEER_FLOW_AUTH_DISABLED:-0}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+    networks:
+      - litflow
+
+  litflow-nginx:
+    image: nginx:1.31.2-alpine
+    container_name: litflow-nginx
+    restart: unless-stopped
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:${LITFLOW_PORT:-2026}:2026"
+    volumes:
+      - ./branding/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - litflow-frontend
+      - litflow-gateway
+    networks:
+      - litflow
+
 networks:
   litflow: {}
-  deerflow:
-    name: ${DEERFLOW_NETWORK:-deer-flow-dev_deer-flow-dev}
-    external: true
 
 volumes:
   neo4j_data:
   neo4j_logs:
   postgres_data:
   cache:
+  redis_data:
+  gateway_data:
+  gateway_skills:

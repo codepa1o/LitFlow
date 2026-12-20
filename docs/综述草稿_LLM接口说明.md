@@ -9,7 +9,7 @@
 - **降级能力**：未配置 API Key 或远程调用失败时返回 `dryRun=true` 的证据化草稿，
   同时提供可复制到外部大模型使用的提示词。
 - **历史记录**：通过 `POST /api/v1/survey-draft` 生成并写入 PostgreSQL
-  `literature_survey_drafts`，按 `X-Literature-User` 隔离。
+  `literature_survey_drafts`，按网关传递的已认证用户 ID 隔离。
 
 ## HTTP 接口
 
@@ -17,8 +17,8 @@
 
 ```http
 POST /api/v1/survey-draft
+Authorization: Bearer <短期服务令牌>
 Content-Type: application/json
-X-Literature-User: local-user
 
 {
   "topic": "graph neural network",
@@ -53,6 +53,12 @@ GET /api/survey-draft?topic=graph%20neural%20network&k=8
 GET /api/v1/surveys?limit=20
 GET /api/v1/surveys/{draft_id}
 ```
+
+以上业务接口都要求有效的 `Authorization: Bearer` 身份令牌。令牌由 LitFlow
+Gateway 扩展根据当前登录用户签发，`literature-service` 使用共享的
+`LITERATURE_AUTH_SECRET` 校验签名、受众、角色和过期时间。浏览器提交的用户 ID
+以及旧的 `X-Literature-User` 请求头不再被信任；直接调试 API 时也应由服务端签出
+短期令牌，不能手工指定其他用户 ID。
 
 ## 配置方式
 

@@ -47,6 +47,12 @@ data/raw/
 *.bak
 *.before_*
 
+### 演示文稿、截图与渲染中间产物 ###
+/presentation_assets/
+/presentation_build/
+/.presentation_validation/
+/.tmp_attachment5_render/
+
 ### 历史临时文件 ###
 _template_extract/
 _docx_extract_temp.txt

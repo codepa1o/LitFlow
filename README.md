@@ -1,6 +1,6 @@
 # LitFlow
 
-LitFlow 是面向科研文献的知识图谱与智能综述平台。系统统一集成在 DeerFlow 工作台
+LitFlow 是面向科研文献的知识图谱与智能综述平台。系统统一集成在 LitFlow 工作台
 `http://localhost:2026/workspace`，在左侧“能力中心”下方提供 **LitFlow 文献知识图谱**
 入口，同时提供独立的 FastAPI 接口文档。
 
@@ -11,7 +11,9 @@ LitFlow 是面向科研文献的知识图谱与智能综述平台。系统统一
 ## 系统架构
 
 ```text
-DeerFlow Workspace (:2026)
+LitFlow Workspace (:2026, Next.js + Nginx)
+  ├─ LitFlow Gateway (:8001, 兼容 DeerFlow 运行时与插件契约)
+  │    └─ 默认智能体：LitFlow
   └─ research.literature 扩展（工作台页面 + Agent 工具）
        └─ litflow-api (:8090, FastAPI)
             ├─ PostgreSQL (:5433) 论文主数据、主题、任务队列、综述历史
@@ -27,26 +29,34 @@ litflow-worker（常驻）
 
 ## 快速启动
 
-前置条件：Docker Desktop 已启动；如需使用统一工作台，先启动 DeerFlow。
+前置条件：
+
+- Docker Desktop 已启动。
+- 本机已有 `deer-flow-dev-frontend:latest` 与 `deer-flow-dev-gateway:latest`
+  两个运行时基底镜像。LitFlow 在构建阶段从它们派生自己的品牌化镜像，不需要启动
+  DeerFlow 容器，也不会修改 DeerFlow 仓库。
+- 本地 `.env` 中已设置 `YULAN_API_KEY`。
 
 ```powershell
-# 1. 启动 DeerFlow（已有运行中的实例可跳过）
-Set-Location D:\dev\learn\deer-flow\docker
-docker compose -f docker-compose-dev.yaml up -d
-
-# 2. 启动 LitFlow
 Set-Location D:\dev\project\research\12.17\LitFlow
+
 Copy-Item .env.example .env -ErrorAction SilentlyContinue
+# 首次使用时编辑 .env，填入 YULAN_API_KEY；可从原 DeerFlow 本地 .env 复制
+
+# 如果旧的 deer-flow-nginx 占用了 2026 端口，先停止它
+docker stop deer-flow-nginx 2>$null
+
 docker compose up -d --build
 
-# 3. 检查服务
+# 检查服务
 docker compose ps
 Invoke-RestMethod http://127.0.0.1:8090/health
+Invoke-RestMethod http://127.0.0.1:2026/health
 ```
 
 访问地址：
 
-- DeerFlow 工作台：`http://localhost:2026/workspace`
+- LitFlow 工作台：`http://localhost:2026/workspace`
 - LitFlow 工作台直达：`http://localhost:2026/workspace/extensions/research.literature/workbench`
 - FastAPI 文档：`http://127.0.0.1:8090/docs`
 - Neo4j Browser：`http://127.0.0.1:7475`
@@ -60,6 +70,10 @@ PostgreSQL，并同步到 Neo4j。后续数据采集会持久化到 PostgreSQL�
 
 | 服务 | 容器 | 端口 | 说明 |
 | --- | --- | --- | --- |
+| `litflow-nginx` | `litflow-nginx` | `127.0.0.1:2026` | 工作台统一入口与 API 代理 |
+| `litflow-frontend` | `litflow-frontend` | 无（容器内 3000） | 品牌化 Next.js 工作台 |
+| `litflow-gateway` | `litflow-gateway` | 无（容器内 8001） | 品牌化智能体网关与内置提示词 |
+| `litflow-redis` | `litflow-redis` | 无（容器内 6379） | 流式响应桥接与运行状态缓存 |
 | `litflow-api` | `litflow-api` | `127.0.0.1:8090` | FastAPI 领域服务 |
 | `litflow-worker` | `litflow-worker` | 无 | 定时采集与后台任务 |
 | `neo4j` | `litflow-neo4j` | `127.0.0.1:7475 / 7688` | Browser / Bolt |
@@ -103,10 +117,64 @@ INGEST_MAX_RESULTS=40
 INGEST_PER_QUERY_LIMIT=5
 INGEST_QUERIES=graph neural network|large language model
 SEMANTIC_SCHOLAR_API_KEY=
+OPENALEX_API_KEY=
+OPENALEX_EMAIL=
 ```
 
 多个查询词用 `|` 分隔。可选数据源：`arxiv`、`openalex`、`crossref`、
 `semantic_scholar`（别名 `s2`）、`zenodo`、`figshare`、`pubmed`。
+
+### 自然语言实时检索（LitFlow Agent）
+
+LitFlow 中的 `deepseek-flash` 可以通过受控工具 `live_paper_search`
+实时查询 OpenAlex、Semantic Scholar 和 arXiv，并把返回结果写入 LitFlow
+知识库。该工具只接受上述三个来源，强制校对年份范围，按 DOI、arXiv ID
+或“标题+年份”去重，并分别保留引用数、DOI 和开放获取 PDF 链接的缺失状态。
+
+“近三年”统一解释为包含当前自然年在内的三个自然年；例如 2026 年对应
+2024–2026。工具也支持显式传入 `from_year` / `to_year`。
+
+后端接口：
+
+```powershell
+$body = @{
+  query = "GraphRAG"
+  sources = @("openalex", "semantic_scholar", "arxiv")
+  recent_years = 3
+  limit_per_source = 5
+  max_results = 15
+  sort_by = "relevance"
+  persist = $true
+} | ConvertTo-Json
+
+Invoke-RestMethod -Method Post `
+  -Uri http://127.0.0.1:8090/api/v1/search/live `
+  -ContentType 'application/json' -Body $body
+```
+
+返回项包含 `title`、`year`、`citations`、`doi`、`pdf_url`、`sources`、
+`source_ids` 和 `url`。`citations`、`doi` 或 `pdf_url` 缺失时返回
+`null`，不会用 0 或猜测地址代替。单个来源失败不影响其他来源，失败信息
+位于 `errors`。`persistence` 会报告新增、更新和新的数据集版本号。
+
+Agent 侧受控工具 `live_paper_search` 固定开启 `persist=true`，默认
+`limit_per_source=5`、`max_results=15`（上限分别为 10 和 20），并提示模型
+一次调用完成检索、不要按来源拆成多轮重试，也不要擅自写文件。Semantic
+Scholar 的匿名公共接口容易返回 HTTP 429，建议在 `.env` 配置
+`SEMANTIC_SCHOLAR_API_KEY`；未配置或仍被限流时，结果会标记该来源不可用，
+其余来源正常返回并入库。
+
+实时检索默认把各来源合并的总等待时间限制在 18 秒内，HTTP 客户端等待上限为
+25 秒，低于 DeerFlow 宿主的 30 秒硬超时。单个来源超时、429 或其他错误只记录在
+`errors` 中，已完成的来源仍会合并并返回；只对截止时间前完成的来源执行一次落库，
+超时来源不会触发后台补写。
+具体参数均在根目录 `.env` 中配置：`LIVE_SEARCH_HTTP_TIMEOUT_SECONDS`、
+`LIVE_SEARCH_TOTAL_TIMEOUT_SECONDS`、`LIVE_SEARCH_MAX_ATTEMPTS`、
+`LIVE_SEARCH_BACKOFF_SECONDS`、`LIVE_SEARCH_ARXIV_MIN_INTERVAL_SECONDS` 和
+`LIVE_SEARCH_CLIENT_TIMEOUT_SECONDS`。
+
+入库后 `dataset_revision` 递增，API 先切换内存数据集与版本号，再在后台
+同步 Neo4j；论文数量较多时图同步需要数十秒，但不会阻塞本次检索返回。
 
 ### 手动触发
 
@@ -145,20 +213,31 @@ docker compose exec litflow-worker python -m app.ingestion.cli `
 | 表 | 说明 |
 | --- | --- |
 | `literature_papers` | 论文主数据、DOI、作者、关键词、来源、内容哈希、原始载荷 |
+| `literature_user_papers` | 用户文献库成员关系；决定每篇论文对哪个用户可见 |
+| `literature_user_libraries` | 每用户独立的文献库版本号 |
+| `literature_user_paper_state` | 用户私有收藏、阅读状态、标签和备注 |
+| `literature_search_history` | 用户检索词、来源和入库统计 |
 | `literature_topics` | 8 个主题及热度、影响力、论文数 |
 | `literature_paper_topics` | 论文-主题归属及概率 |
 | `literature_topic_evolution` | 年度主题演化序列 |
-| `literature_ingest_runs` | 采集/重建/导出任务队列与执行结果 |
+| `literature_ingest_runs` | 采集/重建/导出任务队列、所有者与执行结果 |
 | `literature_source_state` | 数据源最近同步状态与错误 |
 | `literature_meta` | 数据集版本号等元数据 |
 | `literature_survey_drafts` | 综述历史草稿（按用户隔离） |
 
-论文主表仍以 `data/datasets/papers_dataset.json` 作为首次启动种子；无 PostgreSQL 时
-服务会自动回退为文件模式。
+完整的表结构、字段中文注释以及 Gateway SQLite `users` 表说明见
+`docs/数据库表结构说明.md`。PostgreSQL 注释会在服务启动执行 `ensure_schema` 时自动写入。
+
+论文主表以 `data/datasets/papers_dataset.json` 作为首次启动的规范元数据种子，但不会
+自动加入任何用户文献库。新用户默认空库，只有本人检索或导入的论文才会出现在其列表、
+检索、主题、图谱、综述和导出中。同一篇论文的引用数等公共元数据保持同步，个人检索
+来源和历史相互隔离。
 
 ### Neo4j
 
-`litflow-api` 按数据集指纹全量同步带 `literatureSource = "python-service"` 的子图：
+默认隔离模式按当前用户文献库动态生成图谱，不再把一个全局子图混在 Neo4j 中返回给
+所有用户。将 `LITERATURE_ISOLATION_ENABLED=false` 时才兼容旧的全局数据集/Neo4j
+模式，生产环境不建议关闭隔离。
 
 - 节点：`Paper`、`Topic`、`Author`、`Venue`
 - 关系：`BELONGS_TO`、`AUTHORED_BY`、`PUBLISHED_IN`、`RESEARCH_WITH`、`RELATED_TO`
@@ -198,19 +277,32 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8090/api/v1/admin/reload
 复制 `.env.example` 为 `.env`，按需修改：
 
 - `NEO4J_PASSWORD`、`POSTGRES_PASSWORD`：Docker 数据层密码；
-- `DEERFLOW_NETWORK`：DeerFlow Docker 网络名；
+- `LITFLOW_PORT`：LitFlow 工作台端口（默认 `2026`）；
+- `YULAN_API_KEY`：工作台模型网关密钥，只保存在本地 `.env`；
+- `DEER_FLOW_AUTH_DISABLED`：默认 `0`，启用登录与首次管理员初始化；仅本地开发时可设为 `1` 免登录；
+- `AUTH_JWT_SECRET`：启用登录时使用的会话签名密钥，至少 32 位，只保存在本地 `.env`；
+- `LITERATURE_ISOLATION_ENABLED`：默认 `true`，论文库按登录用户隔离；
+- `LITERATURE_AUTH_SECRET`：Gateway 与 literature-service 共享的服务令牌签名密钥；
 - `INGEST_*`：定时采集、数据源、条数与查询词；
 - `DATASET_REFRESH_SECONDS`、`WORKER_POLL_SECONDS`：热刷新与任务轮询间隔；
+- `SEMANTIC_SCHOLAR_API_KEY`：Semantic Scholar API Key，用于避免匿名公共池限流；
+- `OPENALEX_API_KEY`、`OPENALEX_EMAIL`：可选的 OpenAlex Key 与联系邮箱；
+- `LIVE_SEARCH_*`：实时检索单次/总超时、重试、退避、arXiv 请求间隔和客户端等待上限；
 - `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`：
   覆盖 `llm_config.properties`。
 
 `llm_config.properties` 与 `.env` 已被 `.gitignore` 排除，请勿提交密钥。
 
-## DeerFlow 扩展
+## 工作台集成与品牌化
 
 扩展源码位于 `extensions/deerflow-extension-literature/`，通过同源接口
 `/api/plugins/research.literature/actions/*` 调用 `http://litflow-api:8090`。
-安装/升级方法见 `docs/DeerFlow集成与启动说明.md`。
+Gateway 会从可信登录上下文取得用户 ID，并签发短期 Bearer 令牌；`litflow-api` 的
+业务接口不再接受可伪造的 `X-Literature-User` 或匿名默认用户。直接访问 `8090`
+调试接口时也必须提供有效服务令牌，正常使用工作台不需要手工处理。
+`litflow-gateway` 会从 `branding/` 自动完成界面、登录/分享/设置页、默认智能体
+`LitFlow`、内置提示词和内置技能的替换。构建只写入 LitFlow 镜像，不改写 DeerFlow
+源码。详细说明见 `docs/DeerFlow集成与启动说明.md`。
 
 ## 测试
 
@@ -234,8 +326,9 @@ docker compose logs --tail=100 litflow-worker
 | 路径 | 说明 |
 | --- | --- |
 | `literature-service/` | FastAPI 服务、Worker、采集/处理模块与测试 |
-| `extensions/deerflow-extension-literature/` | DeerFlow 工作台扩展与 Agent 工具 |
-| `docker-compose.yml` | API、Worker、PostgreSQL、Neo4j 编排 |
+| `extensions/deerflow-extension-literature/` | LitFlow 工作台扩展与 Agent 工具 |
+| `branding/` | 品牌化镜像脚本、种子配置、技能副本与 Nginx 入口配置 |
+| `docker-compose.yml` | 工作台、网关、API、Worker、PostgreSQL、Neo4j、Redis 编排 |
 | `data/` | 种子数据、GloVe 子集、演化回退数据与可选原始词向量 |
 | `docs/` | 架构、代码、系统与集成说明，以及历史论文/开题文档 |
 | `output/` | 离线导出产物（运行后生成，已忽略） |
@@ -245,7 +338,8 @@ docker compose logs --tail=100 litflow-worker
 ```powershell
 docker compose logs -f litflow-api
 docker compose logs -f litflow-worker
-docker compose restart litflow-api litflow-worker
+docker compose logs -f litflow-gateway litflow-frontend
+docker compose restart litflow-gateway litflow-frontend litflow-nginx
 docker compose down
 ```
 

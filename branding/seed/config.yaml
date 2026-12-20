@@ -1,0 +1,95 @@
+# LitFlow Gateway runtime seed configuration.
+# The first start copies this file into DEER_FLOW_CONFIG_PATH.
+config_version: 69
+
+models:
+  - name: deepseek-flash
+    display_name: DeepSeek Flash (Yulan)
+    use: deerflow.models.patched_deepseek:PatchedChatDeepSeek
+    model: deepseek-flash
+    api_base: https://ys-cn.yulan-ai.com/v1
+    api_key: $YULAN_API_KEY
+    timeout: 600.0
+    max_retries: 2
+    max_tokens: 8192
+    supports_vision: false
+    supports_thinking: true
+    when_thinking_enabled:
+      extra_body:
+        thinking:
+          type: enabled
+    when_thinking_disabled:
+      extra_body:
+        thinking:
+          type: disabled
+
+tool_groups:
+  - name: web
+  - name: file:read
+  - name: file:write
+  - name: bash
+  - name: browser
+  - name: computer
+  - name: knowledge
+
+tools:
+  - name: web_search
+    group: web
+    use: deerflow.community.ddg_search.tools:web_search_tool
+    max_results: 5
+  - name: web_fetch
+    group: web
+    use: deerflow.community.jina_ai.tools:web_fetch_tool
+    timeout: 10
+  - name: image_search
+    group: web
+    use: deerflow.community.image_search.tools:image_search_tool
+    max_results: 5
+  - name: ls
+    group: file:read
+    use: deerflow.sandbox.tools:ls_tool
+  - name: read_file
+    group: file:read
+    use: deerflow.sandbox.tools:read_file_tool
+  - name: glob
+    group: file:read
+    use: deerflow.sandbox.tools:glob_tool
+    max_results: 200
+  - name: grep
+    group: file:read
+    use: deerflow.sandbox.tools:grep_tool
+    max_results: 100
+  - name: write_file
+    group: file:write
+    use: deerflow.sandbox.tools:write_file_tool
+  - name: str_replace
+    group: file:write
+    use: deerflow.sandbox.tools:str_replace_tool
+  - name: bash
+    group: bash
+    use: deerflow.sandbox.tools:bash_tool
+
+sandbox:
+  use: deerflow.sandbox.local:LocalSandboxProvider
+  prewarm: false
+  prewarm_max_concurrent: 1
+  bash_output_max_chars: 20000
+  read_file_output_max_chars: 50000
+  ls_output_max_chars: 20000
+  bash_command_timeout: 600
+
+skills:
+  path: /app/skills
+  container_path: /mnt/skills
+
+database:
+  backend: sqlite
+  sqlite_dir: /app/backend/.deer-flow/data
+
+plugins:
+  - name: literature
+    package: deerflow-extension-literature
+    use: deerflow_extension_literature:install
+    enabled: true
+    required: false
+    config: {}

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -18,6 +22,31 @@ from deerflow_extension_api.plugins import (
 )
 
 DEFAULT_SERVICE_URL = "http://litflow-api:8090"
+
+
+def _service_authorization(user_id: str, *, is_admin: bool) -> str:
+    secret = os.getenv("LITERATURE_AUTH_SECRET", "").strip()
+    if not secret:
+        raise RuntimeError("LITERATURE_AUTH_SECRET is not configured")
+    issued_at = int(time.time())
+    payload = {
+        "v": 1,
+        "aud": "litflow-api",
+        "sub": user_id,
+        "role": "admin" if is_admin else "user",
+        "iat": issued_at,
+        "exp": issued_at + 60,
+    }
+    encoded_payload = base64.urlsafe_b64encode(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    ).rstrip(b"=").decode("ascii")
+    signature = hmac.new(
+        secret.encode("utf-8"),
+        encoded_payload.encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    encoded_signature = base64.urlsafe_b64encode(signature).rstrip(b"=").decode("ascii")
+    return f"Bearer {encoded_payload}.{encoded_signature}"
 
 
 def _make_action_handler(client: "LiteratureClient", action_name: str):
@@ -59,13 +88,62 @@ def _optional_topic_id(payload: Mapping[str, Any]) -> int | None:
     return value
 
 
+def _optional_integer(
+    payload: Mapping[str, Any],
+    key: str,
+    minimum: int,
+    maximum: int,
+) -> int | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+        raise ValueError(f"Invalid field: {key}")
+    return value
+
+
+def _live_sources(payload: Mapping[str, Any]) -> list[str]:
+    value = payload.get("sources")
+    if value is None:
+        return ["openalex", "semantic_scholar", "arxiv"]
+    if not isinstance(value, list) or not value or len(value) > 3:
+        raise ValueError("Invalid field: sources")
+    aliases = {
+        "openalex": "openalex",
+        "semantic": "semantic_scholar",
+        "semantic_scholar": "semantic_scholar",
+        "s2": "semantic_scholar",
+        "arxiv": "arxiv",
+    }
+    selected: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError("Invalid field: sources")
+        canonical = aliases.get(item.strip().lower().replace("-", "_"))
+        if canonical is None:
+            raise ValueError("sources only allows openalex, semantic_scholar and arxiv")
+        if canonical not in selected:
+            selected.append(canonical)
+    return selected
+
+
 class LiteratureClient:
     def __init__(self, service_url: str, timeout: float = 27.0) -> None:
         parsed = urllib.parse.urlparse(service_url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("service_url must be an absolute http(s) URL")
         self.service_url = service_url.rstrip("/")
-        self.timeout = max(2.0, min(timeout, 28.0))
+        self.timeout = max(2.0, min(timeout, 60.0))
+        try:
+            live_timeout = float(
+                os.getenv("LIVE_SEARCH_CLIENT_TIMEOUT_SECONDS", "25")
+            )
+        except ValueError:
+            live_timeout = 25.0
+        self.live_search_timeout = max(
+            2.0,
+            min(self.timeout, live_timeout, 25.0),
+        )
 
     def _request_sync(
         self,
@@ -74,6 +152,7 @@ class LiteratureClient:
         payload: Mapping[str, Any] | None = None,
         *,
         user_id: str | None = None,
+        is_admin: bool = False,
         timeout: float | None = None,
     ) -> Any:
         data = None
@@ -81,8 +160,9 @@ class LiteratureClient:
         if payload is not None:
             data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        if user_id:
-            headers["X-Literature-User"] = user_id[:200]
+        if not user_id:
+            raise PermissionError("An authenticated user is required")
+        headers["Authorization"] = _service_authorization(user_id, is_admin=is_admin)
         request = urllib.request.Request(
             self.service_url + path,
             data=data,
@@ -113,6 +193,7 @@ class LiteratureClient:
         payload: Mapping[str, Any] | None = None,
         *,
         user_id: str | None = None,
+        is_admin: bool = False,
         timeout: float | None = None,
     ) -> Any:
         return await asyncio.to_thread(
@@ -121,21 +202,43 @@ class LiteratureClient:
             path,
             payload,
             user_id=user_id,
+            is_admin=is_admin,
             timeout=timeout,
         )
 
     async def action(self, name: str, payload: Mapping[str, Any], context) -> Any:
-        user_id = getattr(getattr(context, "principal", None), "user_id", None)
-        if name == "overview":
-            return await self.request("GET", "/api/v1/overview")
-        if name == "health":
-            return await self.request("GET", "/health")
-        if name == "topic_evolution":
-            return await self.request("GET", "/api/v1/topics/evolution")
-        if name == "topics":
-            return await self.request("GET", "/api/v1/topics")
-        if name == "keyword_search":
+        principal = getattr(context, "principal", None)
+        user_id = getattr(principal, "user_id", None)
+        is_admin = bool(getattr(principal, "is_admin", False))
+        if not user_id:
+            raise PermissionError("An authenticated user is required")
+
+        async def call(
+            method: str,
+            path: str,
+            request_payload: Mapping[str, Any] | None = None,
+            *,
+            timeout: float | None = None,
+        ) -> Any:
             return await self.request(
+                method,
+                path,
+                request_payload,
+                user_id=user_id,
+                is_admin=is_admin,
+                timeout=timeout,
+            )
+
+        if name == "overview":
+            return await call("GET", "/api/v1/overview")
+        if name == "health":
+            return await call("GET", "/health")
+        if name == "topic_evolution":
+            return await call("GET", "/api/v1/topics/evolution")
+        if name == "topics":
+            return await call("GET", "/api/v1/topics")
+        if name == "keyword_search":
+            return await call(
                 "POST",
                 "/api/v1/search/keyword",
                 {
@@ -144,7 +247,7 @@ class LiteratureClient:
                 },
             )
         if name == "semantic_search":
-            return await self.request(
+            return await call(
                 "POST",
                 "/api/v1/search/semantic",
                 {
@@ -152,8 +255,35 @@ class LiteratureClient:
                     "limit": _integer(payload, "limit", 10, 1, 50),
                 },
             )
+        if name == "live_paper_search":
+            request_payload: dict[str, Any] = {
+                "query": _text(payload, "query", 500, required=True),
+                "sources": _live_sources(payload),
+                "recent_years": _integer(payload, "recent_years", 3, 1, 10),
+                "limit_per_source": _integer(payload, "limit_per_source", 5, 1, 10),
+                "max_results": _integer(payload, "max_results", 15, 1, 20),
+                "sort_by": payload.get("sort_by", "relevance"),
+                "persist": True,
+            }
+            from_year = _optional_integer(payload, "from_year", 1900, 2100)
+            to_year = _optional_integer(payload, "to_year", 1900, 2100)
+            if from_year is not None:
+                request_payload["from_year"] = from_year
+            if to_year is not None:
+                request_payload["to_year"] = to_year
+            if request_payload["sort_by"] not in {"relevance", "citations"}:
+                raise ValueError("Invalid field: sort_by")
+            return await asyncio.wait_for(
+                call(
+                    "POST",
+                    "/api/v1/search/live",
+                    request_payload,
+                    timeout=self.live_search_timeout,
+                ),
+                timeout=self.live_search_timeout,
+            )
         if name == "graph_explore":
-            return await self.request(
+            return await call(
                 "POST",
                 "/api/v1/graph/explore",
                 {
@@ -163,7 +293,7 @@ class LiteratureClient:
                 },
             )
         if name == "generate_survey":
-            return await self.request(
+            return await call(
                 "POST",
                 "/api/v1/survey-draft",
                 {
@@ -173,26 +303,23 @@ class LiteratureClient:
                     "style": _text(payload, "style", 80) or "comprehensive",
                     "save": True,
                 },
-                user_id=user_id,
                 timeout=min(self.timeout, 28.0),
             )
         if name == "list_surveys":
             query = urllib.parse.urlencode(
                 {"limit": _integer(payload, "limit", 20, 1, 50)}
             )
-            return await self.request(
+            return await call(
                 "GET",
                 f"/api/v1/surveys?{query}",
-                user_id=user_id,
             )
         if name == "get_survey":
             draft_id = _text(payload, "id", 80, required=True)
             if not all(ch.isalnum() or ch in "-_" for ch in draft_id):
                 raise ValueError("Invalid field: id")
-            return await self.request(
+            return await call(
                 "GET",
                 f"/api/v1/surveys/{urllib.parse.quote(draft_id)}",
-                user_id=user_id,
             )
         raise ValueError(f"Unknown literature action: {name}")
 
@@ -243,6 +370,31 @@ def _compact_search(result: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _compact_live_search(result: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "query": result.get("query"),
+        "sourcesRequested": result.get("sourcesRequested"),
+        "sourcesUsed": result.get("sourcesUsed"),
+        "yearRange": result.get("yearRange"),
+        "sortBy": result.get("sortBy"),
+        "total": result.get("total"),
+        "filteredOutOfRange": result.get("filteredOutOfRange"),
+        "items": [
+            {
+                "title": item.get("title"),
+                "year": item.get("year"),
+                "citations": item.get("citations"),
+                "doi": item.get("doi"),
+                "pdf_url": item.get("pdf_url"),
+                "sources": item.get("sources"),
+            }
+            for item in result.get("items", [])
+        ],
+        "errors": result.get("errors", {}),
+        "persistence": result.get("persistence"),
+    }
+
+
 def _make_tools(client: LiteratureClient) -> tuple[ModelTool, ...]:
     async def literature_search(payload: Mapping[str, Any], context) -> str:
         query = _text(payload, "query", 500, required=True)
@@ -254,9 +406,13 @@ def _make_tools(client: LiteratureClient) -> tuple[ModelTool, ...]:
         result = await client.action(action, {"query": query, "limit": limit}, context)
         return json.dumps(_compact_search(result), ensure_ascii=False)
 
+    async def live_paper_search(payload: Mapping[str, Any], context) -> str:
+        result = await client.action("live_paper_search", payload, context)
+        return json.dumps(_compact_live_search(result), ensure_ascii=False)
+
     async def topic_evolution(payload: Mapping[str, Any], context) -> str:
         topic_filter = _text(payload, "topic", 100).lower()
-        data = await client.request("GET", "/api/v1/topics/evolution")
+        data = await client.action("topic_evolution", {}, context)
         years = data.get("years", [])
         series = []
         for item in data.get("series", []):
@@ -364,6 +520,58 @@ def _make_tools(client: LiteratureClient) -> tuple[ModelTool, ...]:
             literature_search,
         ),
         ModelTool(
+            "live_paper_search",
+            "Live-search OpenAlex, Semantic Scholar and/or arXiv for current external papers, "
+            "enforce the selected sources and publication-year range, and persist the returned "
+            "papers into the LitFlow PostgreSQL corpus. Use this instead of literature_search "
+            "when the user asks to search recent/live external literature or names these sources. "
+            "For Chinese '近三年', set recent_years=3 and omit from_year/to_year; the server uses "
+            "the current calendar year and the two preceding calendar years. If the user gives "
+            "explicit years, pass from_year and to_year together. Missing citation counts are "
+            "returned as null. pdf_url is only an open-access link supplied by a selected source. "
+            "Call this tool ONCE per user request with the user's main topic query and the "
+            "requested sources; do not split the request into per-source or follow-up searches. "
+            "A tool timeout or transport error is not an input validation error: do not retry "
+            "with a different query, source subset or argument set in the same request. "
+            "Use the defaults limit_per_source=5 and max_results=15 unless the user asks for a "
+            "specific count. If one source returns an error (for example Semantic Scholar 429), "
+            "report it as unavailable and use the remaining sources' results without retrying "
+            "that source in this request. Use sort_by='relevance' unless the user explicitly "
+            "requests citation ordering. Answer directly in chat with a table of title, year, "
+            "citations, DOI and pdf_url; do not write a file unless the user asks for one. "
+            "Report persistence counts from this single successful tool response only; never "
+            "sum counts across attempts or claim records were stored after a failed or timed-out "
+            "tool call. Never invent citation counts, DOIs or PDF links.",
+            {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "minLength": 1, "maxLength": 500},
+                    "sources": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["openalex", "semantic_scholar", "arxiv"],
+                        },
+                        "minItems": 1,
+                        "maxItems": 3,
+                        "uniqueItems": True,
+                    },
+                    "recent_years": {"type": "integer", "minimum": 1, "maximum": 10},
+                    "from_year": {"type": "integer", "minimum": 1900, "maximum": 2100},
+                    "to_year": {"type": "integer", "minimum": 1900, "maximum": 2100},
+                    "limit_per_source": {"type": "integer", "minimum": 1, "maximum": 10},
+                    "max_results": {"type": "integer", "minimum": 1, "maximum": 20},
+                    "sort_by": {
+                        "type": "string",
+                        "enum": ["relevance", "citations"],
+                    },
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+            live_paper_search,
+        ),
+        ModelTool(
             "topic_evolution",
             "Read annual research-topic evolution series from the literature dataset. "
             "Optionally filter by a topic name. Returns first/last values, deltas and trends.",
@@ -436,6 +644,7 @@ def install(registry, config):
         "topic_evolution",
         "keyword_search",
         "semantic_search",
+        "live_paper_search",
         "graph_explore",
         "generate_survey",
         "list_surveys",
@@ -445,7 +654,7 @@ def install(registry, config):
         namespace="research.literature",
         title="LitFlow 文献知识图谱 / LitFlow — Literature Knowledge Graph",
         description=(
-            "LitFlow：在 DeerFlow 工作台内完成主题演化分析、论文检索、知识图谱探索和"
+            "LitFlow：在 LitFlow 工作台内完成主题演化分析、论文检索、知识图谱探索和"
             "证据化综述生成，并允许 Agent 通过工具调用文献领域能力。"
         ),
         enabled=enabled,

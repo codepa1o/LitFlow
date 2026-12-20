@@ -43,7 +43,7 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `POST` | `/api/v1/survey-draft` | 生成综述并可选写入 PostgreSQL |
-| `GET` | `/api/v1/surveys` | 当前用户综述历史列表（`X-Literature-User` 隔离） |
+| `GET` | `/api/v1/surveys` | 当前用户综述历史列表（Bearer 身份令牌隔离） |
 | `GET` | `/api/v1/surveys/{id}` | 读取综述详情 |
 
 ### 采集与任务
@@ -54,6 +54,19 @@
 | `GET` | `/api/v1/ingest/runs` | 查看任务列表 |
 | `GET` | `/api/v1/ingest/runs/{id}` | 查看任务详情 |
 | `GET` | `/api/v1/ingest/sources` | 数据源可用列表、最近同步状态、调度配置 |
+
+### 用户文献库
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/v1/library/papers` | 当前用户的文献列表 |
+| `DELETE` | `/api/v1/library/papers/{id}` | 只从当前用户文献库移除论文 |
+| `POST` | `/api/v1/admin/library/assign` | 管理员迁移认领历史论文到指定用户 |
+
+除 `/`、`/health` 和接口文档外，业务接口必须携带 Gateway 签发的短期
+`Authorization: Bearer ...` 令牌。服务端从令牌确定 `user_id`；缺失、伪造、过期或
+令牌中的角色不满足管理员要求时分别返回 `401/403`。默认新用户为 0 篇论文，历史
+全局论文不会自动出现，需通过本人检索或管理员显式迁移认领。
 
 ### 管理
 

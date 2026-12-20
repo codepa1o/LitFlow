@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import replace
 from pathlib import Path
 
 import httpx
+import pytest
 
 from app.config import get_settings
 from app.ingestion.http import RetryHttpClient
@@ -15,6 +17,7 @@ from app.ingestion.sources import (
     FigshareSource,
     OpenAlexSource,
     PubMedSource,
+    SemanticScholarSource,
     SourceAdapter,
     ZenodoSource,
 )
@@ -126,6 +129,49 @@ def _mock_client(handler):
     transport = httpx.MockTransport(handler)
     client = httpx.Client(transport=transport)
     return RetryHttpClient(client=client, backoff_seconds=0)
+
+
+def test_retry_client_does_not_sleep_past_deadline() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(429, headers={"Retry-After": "5"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    http = RetryHttpClient(
+        client=client,
+        max_retries=3,
+        backoff_seconds=1,
+        deadline_monotonic=time.monotonic() + 0.2,
+    )
+    started = time.monotonic()
+    with pytest.raises(httpx.HTTPStatusError):
+        http.get("https://example.test/live")
+    elapsed = time.monotonic() - started
+
+    assert calls == ["https://example.test/live"]
+    assert elapsed < 0.5
+
+
+def test_semantic_scholar_429_hint_points_to_root_env(monkeypatch) -> None:
+    monkeypatch.delenv("SEMANTIC_SCHOLAR_API_KEY", raising=False)
+    monkeypatch.delenv("S2_API_KEY", raising=False)
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(429, headers={"Retry-After": "1"})
+        )
+    )
+    http = RetryHttpClient(client=client, max_retries=1, backoff_seconds=0)
+
+    with pytest.raises(RuntimeError, match="SEMANTIC_SCHOLAR_API_KEY.*project root .env"):
+        SemanticScholarSource().fetch(
+            http,
+            "GraphRAG",
+            5,
+            from_year=2024,
+            to_year=2026,
+        )
 
 
 def test_arxiv_source_parses_atom() -> None:

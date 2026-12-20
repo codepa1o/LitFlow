@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from .dataset import TOPIC_SPECS, LiteratureDataset, normalize_key
+from .schema_comments import CORE_SCHEMA_TABLES, apply_schema_comments
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,7 @@ class LiteratureRepository:
                 citations INTEGER NOT NULL DEFAULT 0,
                 source TEXT NOT NULL DEFAULT '',
                 url TEXT NOT NULL DEFAULT '',
+                pdf_url TEXT NOT NULL DEFAULT '',
                 year INTEGER,
                 keywords TEXT NOT NULL DEFAULT '',
                 keywords_json JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -90,6 +92,7 @@ class LiteratureRepository:
             "CREATE INDEX IF NOT EXISTS idx_literature_papers_year ON literature_papers (year)",
             "CREATE INDEX IF NOT EXISTS idx_literature_papers_source ON literature_papers (source)",
             "CREATE INDEX IF NOT EXISTS idx_literature_papers_title_hash ON literature_papers (title_hash)",
+            "ALTER TABLE literature_papers ADD COLUMN IF NOT EXISTS pdf_url TEXT NOT NULL DEFAULT ''",
             """
             CREATE TABLE IF NOT EXISTS literature_topics (
                 id INTEGER PRIMARY KEY,
@@ -157,11 +160,70 @@ class LiteratureRepository:
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
             """,
+            """
+            CREATE TABLE IF NOT EXISTS literature_user_papers (
+                user_id TEXT NOT NULL,
+                paper_id TEXT NOT NULL REFERENCES literature_papers(id) ON DELETE RESTRICT,
+                added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                added_via TEXT NOT NULL DEFAULT 'import',
+                source_query TEXT NOT NULL DEFAULT '',
+                source_thread_id TEXT NOT NULL DEFAULT '',
+                source_run_id TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (user_id, paper_id)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_literature_user_papers_user_added "
+            "ON literature_user_papers (user_id, added_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_literature_user_papers_paper "
+            "ON literature_user_papers (paper_id)",
+            """
+            CREATE TABLE IF NOT EXISTS literature_user_libraries (
+                user_id TEXT PRIMARY KEY,
+                revision BIGINT NOT NULL DEFAULT 0,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS literature_user_paper_state (
+                user_id TEXT NOT NULL,
+                paper_id TEXT NOT NULL,
+                pinned BOOLEAN NOT NULL DEFAULT FALSE,
+                reading_status TEXT NOT NULL DEFAULT '',
+                tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+                notes TEXT NOT NULL DEFAULT '',
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (user_id, paper_id),
+                FOREIGN KEY (user_id, paper_id)
+                    REFERENCES literature_user_papers(user_id, paper_id) ON DELETE CASCADE
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS literature_search_history (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                query TEXT NOT NULL,
+                sources JSONB NOT NULL DEFAULT '[]'::jsonb,
+                year_from INTEGER,
+                year_to INTEGER,
+                result_count INTEGER NOT NULL DEFAULT 0,
+                inserted INTEGER NOT NULL DEFAULT 0,
+                updated INTEGER NOT NULL DEFAULT 0,
+                persisted BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_literature_search_history_user_created "
+            "ON literature_search_history (user_id, created_at DESC)",
+            "ALTER TABLE literature_ingest_runs ADD COLUMN IF NOT EXISTS owner_user_id TEXT",
+            "CREATE INDEX IF NOT EXISTS idx_literature_ingest_runs_owner_created "
+            "ON literature_ingest_runs (owner_user_id, created_at DESC)",
         )
         try:
             with self.connect() as connection, connection.cursor() as cursor:
                 for statement in statements:
                     cursor.execute(statement)
+                apply_schema_comments(cursor, CORE_SCHEMA_TABLES)
                 for topic_id, name, color in TOPIC_SPECS:
                     cursor.execute(
                         """
@@ -302,7 +364,7 @@ class LiteratureRepository:
                 """
                 SELECT p.id, p.title, p.abstract, p.authors, p.citations, p.source,
                        p.url, p.year, p.keywords, p.venue, p.affiliation,
-                       p.author_relation_notes, p.subdomain, p.doi,
+                       p.author_relation_notes, p.subdomain, p.doi, p.pdf_url,
                        t.topic_id, t.probability
                 FROM literature_papers p
                 LEFT JOIN literature_paper_topics t ON t.paper_id = p.id
@@ -327,8 +389,9 @@ class LiteratureRepository:
                         "authorRelationNotes": row[11],
                         "subdomain": row[12],
                         "doi": row[13],
-                        "topicId": row[14],
-                        "membership": row[15],
+                        "pdfUrl": row[14],
+                        "topicId": row[15],
+                        "membership": row[16],
                     }
                 )
             cursor.execute(
@@ -364,7 +427,250 @@ class LiteratureRepository:
             }
         return {"papers": papers, "evolution": evolution}
 
-    def upsert_papers(self, papers: list[dict[str, Any]]) -> dict[str, int]:
+    def load_user_snapshot(self, user_id: str) -> dict[str, Any]:
+        if not self.available:
+            raise RuntimeError("PostgreSQL repository is not available")
+        with self.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT p.id, p.title, p.abstract, p.authors, p.citations, p.source,
+                       p.url, p.year, p.keywords, p.venue, p.affiliation,
+                       p.author_relation_notes, p.subdomain, p.doi, p.pdf_url,
+                       t.topic_id, t.probability
+                FROM literature_user_papers up
+                JOIN literature_papers p ON p.id = up.paper_id
+                LEFT JOIN literature_paper_topics t ON t.paper_id = p.id
+                WHERE up.user_id = %s
+                ORDER BY up.added_at, p.id
+                """,
+                (user_id,),
+            )
+            papers = [
+                {
+                    "id": row[0],
+                    "title": row[1],
+                    "abstract": row[2],
+                    "authors": row[3],
+                    "citations": row[4],
+                    "source": row[5],
+                    "url": row[6],
+                    "year": row[7],
+                    "keywords": row[8],
+                    "venue": row[9],
+                    "affiliationText": row[10],
+                    "authorRelationNotes": row[11],
+                    "subdomain": row[12],
+                    "doi": row[13],
+                    "pdfUrl": row[14],
+                    "topicId": row[15],
+                    "membership": row[16],
+                }
+                for row in cursor.fetchall()
+            ]
+        return {"papers": papers, "evolution": None, "deriveEvolution": True}
+
+    def get_user_revision(self, user_id: str) -> int:
+        if not self.available:
+            return 0
+        with self.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO literature_user_libraries (user_id, revision)
+                VALUES (%s, 0)
+                ON CONFLICT (user_id) DO NOTHING
+                """,
+                (user_id,),
+            )
+            cursor.execute(
+                "SELECT revision FROM literature_user_libraries WHERE user_id = %s",
+                (user_id,),
+            )
+            row = cursor.fetchone()
+        return int(row[0]) if row else 0
+
+    def bump_user_revision(self, user_id: str) -> int:
+        if not self.available:
+            return 0
+        with self.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO literature_user_libraries (user_id, revision)
+                VALUES (%s, 1)
+                ON CONFLICT (user_id) DO UPDATE
+                SET revision = literature_user_libraries.revision + 1,
+                    updated_at = NOW()
+                RETURNING revision
+                """,
+                (user_id,),
+            )
+            return int(cursor.fetchone()[0])
+
+    def get_canonical_revision(self) -> int:
+        if not self.available:
+            return 0
+        try:
+            with self.connect() as connection, connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT (value #>> '{}')::bigint FROM literature_meta "
+                    "WHERE key = 'papers_revision'"
+                )
+                row = cursor.fetchone()
+            return int(row[0]) if row and row[0] is not None else 0
+        except Exception as exc:
+            logger.warning("Failed to read paper metadata revision: %s", exc)
+            return 0
+
+    def get_user_cache_stamp(self, user_id: str) -> tuple[int, int]:
+        return self.get_user_revision(user_id), self.get_canonical_revision()
+
+    def list_user_papers(self, user_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        if not self.available:
+            return []
+        with self.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT p.id, p.title, p.year, p.citations, p.doi, p.source,
+                       up.added_at, up.added_via, up.source_query
+                FROM literature_user_papers up
+                JOIN literature_papers p ON p.id = up.paper_id
+                WHERE up.user_id = %s
+                ORDER BY up.added_at DESC, p.id
+                LIMIT %s
+                """,
+                (user_id, max(1, min(int(limit), 500))),
+            )
+            rows = cursor.fetchall()
+        return [
+            {
+                "id": row[0],
+                "title": row[1],
+                "year": row[2],
+                "citations": row[3],
+                "doi": row[4],
+                "source": row[5],
+                "addedAt": _iso(row[6]),
+                "addedVia": row[7],
+                "sourceQuery": row[8],
+            }
+            for row in rows
+        ]
+
+    def count_user_papers(self, user_id: str) -> int:
+        if not self.available:
+            return 0
+        with self.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT COUNT(*) FROM literature_user_papers WHERE user_id = %s",
+                (user_id,),
+            )
+            return int(cursor.fetchone()[0])
+
+    def remove_user_paper(self, user_id: str, paper_id: str) -> bool:
+        if not self.available:
+            return False
+        with self.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM literature_user_papers WHERE user_id = %s AND paper_id = %s RETURNING paper_id",
+                (user_id, paper_id),
+            )
+            deleted = cursor.fetchone() is not None
+            if deleted:
+                cursor.execute(
+                    """
+                    INSERT INTO literature_user_libraries (user_id, revision)
+                    VALUES (%s, 1)
+                    ON CONFLICT (user_id) DO UPDATE
+                    SET revision = literature_user_libraries.revision + 1,
+                        updated_at = NOW()
+                    """,
+                    (user_id,),
+                )
+        return deleted
+
+    def assign_papers_to_user(
+        self,
+        user_id: str,
+        paper_ids: list[str],
+        *,
+        added_via: str = "migration",
+    ) -> int:
+        if not self.available or not paper_ids:
+            return 0
+        with self.connect() as connection, connection.cursor() as cursor:
+            added = 0
+            for paper_id in paper_ids:
+                cursor.execute(
+                    """
+                    INSERT INTO literature_user_papers (user_id, paper_id, added_via)
+                    SELECT %s, id, %s FROM literature_papers WHERE id = %s
+                    ON CONFLICT (user_id, paper_id) DO NOTHING
+                    RETURNING paper_id
+                    """,
+                    (user_id, added_via, paper_id),
+                )
+                if cursor.fetchone() is not None:
+                    added += 1
+            if added:
+                cursor.execute(
+                    """
+                    INSERT INTO literature_user_libraries (user_id, revision)
+                    VALUES (%s, 1)
+                    ON CONFLICT (user_id) DO UPDATE
+                    SET revision = literature_user_libraries.revision + 1,
+                        updated_at = NOW()
+                    """,
+                    (user_id,),
+                )
+        return added
+
+    def record_search(
+        self,
+        user_id: str,
+        *,
+        query: str,
+        sources: list[str],
+        year_from: int | None,
+        year_to: int | None,
+        result_count: int,
+        inserted: int = 0,
+        updated: int = 0,
+        persisted: bool = False,
+    ) -> None:
+        if not self.available:
+            return
+        from psycopg.types.json import Jsonb
+
+        with self.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO literature_search_history
+                    (user_id, query, sources, year_from, year_to, result_count,
+                     inserted, updated, persisted)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    user_id,
+                    query[:500],
+                    Jsonb(sources),
+                    year_from,
+                    year_to,
+                    int(result_count),
+                    int(inserted),
+                    int(updated),
+                    bool(persisted),
+                ),
+            )
+
+    def upsert_papers(
+        self,
+        papers: list[dict[str, Any]],
+        *,
+        user_id: str | None = None,
+        added_via: str = "import",
+        source_query: str = "",
+        source_thread_id: str = "",
+        source_run_id: str = "",
+    ) -> dict[str, int]:
         from psycopg.types.json import Jsonb
 
         if not self.available:
@@ -372,6 +678,8 @@ class LiteratureRepository:
         inserted = 0
         updated = 0
         skipped = 0
+        touched_library = False
+        touched_canonical = False
         with self.connect() as connection, connection.cursor() as cursor:
             for paper in papers:
                 title = str(paper.get("title") or "").strip()
@@ -391,10 +699,10 @@ class LiteratureRepository:
                     """
                     INSERT INTO literature_papers
                         (id, dedup_key, doi, title, title_hash, abstract, authors, authors_json,
-                         citations, source, url, year, keywords, keywords_json, venue,
+                         citations, source, url, pdf_url, year, keywords, keywords_json, venue,
                          affiliation, author_relation_notes, subdomain, content_hash, raw_payload)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                            %s, %s, %s, %s)
+                            %s, %s, %s, %s, %s)
                     ON CONFLICT (dedup_key) DO UPDATE SET
                         doi = EXCLUDED.doi,
                         title = EXCLUDED.title,
@@ -405,6 +713,7 @@ class LiteratureRepository:
                         citations = EXCLUDED.citations,
                         source = EXCLUDED.source,
                         url = EXCLUDED.url,
+                        pdf_url = EXCLUDED.pdf_url,
                         year = EXCLUDED.year,
                         keywords = EXCLUDED.keywords,
                         keywords_json = EXCLUDED.keywords_json,
@@ -429,6 +738,7 @@ class LiteratureRepository:
                         int(paper.get("citations") or 0),
                         str(paper.get("source") or ""),
                         str(paper.get("url") or ""),
+                        str(paper.get("pdf_url") or ""),
                         paper.get("year"),
                         str(paper.get("keywords") or ""),
                         Jsonb(paper.get("keywords_json") or []),
@@ -441,10 +751,7 @@ class LiteratureRepository:
                     ),
                 )
                 stored_id, was_inserted = cursor.fetchone()
-                if was_inserted:
-                    inserted += 1
-                else:
-                    updated += 1
+                touched_canonical = True
                 topic_id = paper.get("topic_id")
                 if topic_id is not None:
                     cursor.execute(
@@ -460,7 +767,80 @@ class LiteratureRepository:
                             float(paper.get("membership") or 0.0),
                         ),
                     )
-        return {"inserted": inserted, "updated": updated, "skipped": skipped}
+                if user_id:
+                    cursor.execute(
+                        """
+                        INSERT INTO literature_user_papers
+                            (user_id, paper_id, added_via, source_query,
+                             source_thread_id, source_run_id)
+                        VALUES (%s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (user_id, paper_id) DO UPDATE SET
+                            last_seen_at = NOW(),
+                            added_via = CASE
+                                WHEN literature_user_papers.added_via = 'import'
+                                    THEN EXCLUDED.added_via
+                                ELSE literature_user_papers.added_via
+                            END,
+                            source_query = CASE
+                                WHEN EXCLUDED.source_query <> ''
+                                    THEN EXCLUDED.source_query
+                                ELSE literature_user_papers.source_query
+                            END
+                        RETURNING (xmax = 0) AS inserted
+                        """,
+                        (
+                            user_id,
+                            stored_id,
+                            added_via[:40],
+                            source_query[:500],
+                            source_thread_id[:200],
+                            source_run_id[:200],
+                        ),
+                    )
+                    library_inserted = bool(cursor.fetchone()[0])
+                    if library_inserted:
+                        inserted += 1
+                    else:
+                        updated += 1
+                    touched_library = True
+                elif was_inserted:
+                    inserted += 1
+                else:
+                    updated += 1
+            revision: int | None = None
+            if user_id and touched_library:
+                cursor.execute(
+                    """
+                    INSERT INTO literature_user_libraries (user_id, revision)
+                    VALUES (%s, 1)
+                    ON CONFLICT (user_id) DO UPDATE
+                    SET revision = literature_user_libraries.revision + 1,
+                        updated_at = NOW()
+                    RETURNING revision
+                    """,
+                    (user_id,),
+                )
+                revision = int(cursor.fetchone()[0])
+            if touched_canonical:
+                cursor.execute(
+                    """
+                    INSERT INTO literature_meta (key, value)
+                    VALUES ('papers_revision', '1'::jsonb)
+                    ON CONFLICT (key) DO UPDATE SET
+                        value = to_jsonb(
+                            COALESCE((literature_meta.value #>> '{}')::bigint, 0) + 1
+                        ),
+                        updated_at = NOW()
+                    """
+                )
+        result: dict[str, int] = {
+            "inserted": inserted,
+            "updated": updated,
+            "skipped": skipped,
+        }
+        if revision is not None:
+            result["revision"] = revision
+        return result
 
     def update_topics_and_evolution(self, dataset: LiteratureDataset) -> None:
         from psycopg.types.json import Jsonb
@@ -548,6 +928,7 @@ class LiteratureRepository:
         sources: list[str] | None = None,
         queries: list[str] | None = None,
         params: dict[str, Any] | None = None,
+        owner_user_id: str | None = None,
     ) -> str:
         from psycopg.types.json import Jsonb
 
@@ -558,8 +939,8 @@ class LiteratureRepository:
             cursor.execute(
                 """
                 INSERT INTO literature_ingest_runs
-                    (id, kind, trigger, status, sources, queries, params)
-                VALUES (%s, %s, %s, 'queued', %s, %s, %s)
+                    (id, kind, trigger, status, sources, queries, params, owner_user_id)
+                VALUES (%s, %s, %s, 'queued', %s, %s, %s, %s)
                 """,
                 (
                     run_id,
@@ -568,6 +949,7 @@ class LiteratureRepository:
                     Jsonb(sources or []),
                     Jsonb(queries or []),
                     Jsonb(params or {}),
+                    owner_user_id,
                 ),
             )
         return run_id
@@ -589,32 +971,73 @@ class LiteratureRepository:
             "createdAt": _iso(row[12]),
             "startedAt": _iso(row[13]),
             "finishedAt": _iso(row[14]),
+            "ownerUserId": row[15] if len(row) > 15 else None,
         }
 
     _RUN_COLUMNS = (
         "id, kind, trigger, status, sources, queries, params, fetched, inserted, "
-        "updated, skipped, error, created_at, started_at, finished_at"
+        "updated, skipped, error, created_at, started_at, finished_at, owner_user_id"
     )
 
-    def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
+    def list_runs(
+        self,
+        limit: int = 20,
+        *,
+        owner_user_id: str | None = None,
+        include_system: bool = False,
+    ) -> list[dict[str, Any]]:
         if not self.available:
             return []
         with self.connect() as connection, connection.cursor() as cursor:
-            cursor.execute(
-                f"SELECT {self._RUN_COLUMNS} FROM literature_ingest_runs "
-                "ORDER BY created_at DESC LIMIT %s",
-                (max(1, min(limit, 100)),),
-            )
+            if owner_user_id is None:
+                cursor.execute(
+                    f"SELECT {self._RUN_COLUMNS} FROM literature_ingest_runs "
+                    "ORDER BY created_at DESC LIMIT %s",
+                    (max(1, min(limit, 100)),),
+                )
+            elif include_system:
+                cursor.execute(
+                    f"SELECT {self._RUN_COLUMNS} FROM literature_ingest_runs "
+                    "WHERE owner_user_id = %s OR owner_user_id IS NULL "
+                    "ORDER BY created_at DESC LIMIT %s",
+                    (owner_user_id, max(1, min(limit, 100))),
+                )
+            else:
+                cursor.execute(
+                    f"SELECT {self._RUN_COLUMNS} FROM literature_ingest_runs "
+                    "WHERE owner_user_id = %s "
+                    "ORDER BY created_at DESC LIMIT %s",
+                    (owner_user_id, max(1, min(limit, 100))),
+                )
             return [self._run_from_row(row) for row in cursor.fetchall()]
 
-    def get_run(self, run_id: str) -> dict[str, Any] | None:
+    def get_run(
+        self,
+        run_id: str,
+        *,
+        owner_user_id: str | None = None,
+        include_system: bool = False,
+    ) -> dict[str, Any] | None:
         if not self.available:
             return None
         with self.connect() as connection, connection.cursor() as cursor:
-            cursor.execute(
-                f"SELECT {self._RUN_COLUMNS} FROM literature_ingest_runs WHERE id = %s",
-                (run_id,),
-            )
+            if owner_user_id is None:
+                cursor.execute(
+                    f"SELECT {self._RUN_COLUMNS} FROM literature_ingest_runs WHERE id = %s",
+                    (run_id,),
+                )
+            elif include_system:
+                cursor.execute(
+                    f"SELECT {self._RUN_COLUMNS} FROM literature_ingest_runs "
+                    "WHERE id = %s AND (owner_user_id = %s OR owner_user_id IS NULL)",
+                    (run_id, owner_user_id),
+                )
+            else:
+                cursor.execute(
+                    f"SELECT {self._RUN_COLUMNS} FROM literature_ingest_runs "
+                    "WHERE id = %s AND owner_user_id = %s",
+                    (run_id, owner_user_id),
+                )
             row = cursor.fetchone()
         return self._run_from_row(row) if row else None
 
@@ -637,7 +1060,8 @@ class LiteratureRepository:
                 WHERE r.id = next_run.id
                 RETURNING r.id, r.kind, r.trigger, r.status, r.sources, r.queries,
                           r.params, r.fetched, r.inserted, r.updated, r.skipped,
-                          r.error, r.created_at, r.started_at, r.finished_at
+                          r.error, r.created_at, r.started_at, r.finished_at,
+                          r.owner_user_id
                 """
             )
             row = cursor.fetchone()

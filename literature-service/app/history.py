@@ -6,6 +6,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from .schema_comments import HISTORY_SCHEMA_TABLES, apply_schema_comments
+
 logger = logging.getLogger(__name__)
 
 
@@ -48,6 +50,7 @@ class HistoryStore:
                     "CREATE INDEX IF NOT EXISTS idx_literature_survey_owner_created "
                     "ON literature_survey_drafts (owner, created_at DESC)"
                 )
+                apply_schema_comments(cursor, HISTORY_SCHEMA_TABLES)
             self.available = True
             self.last_error = ""
             return True

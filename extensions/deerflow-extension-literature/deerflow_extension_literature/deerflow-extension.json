@@ -6,7 +6,7 @@
   "locales": {
     "zh-CN": {
       "title": "LitFlow 文献知识图谱",
-      "description": "LitFlow：在 DeerFlow 中完成主题演化、文献检索、知识图谱探索与证据化综述，并让 Agent 直接调用文献工具。",
+      "description": "LitFlow：在 LitFlow 工作台中完成主题演化、文献检索、知识图谱探索与证据化综述，并让 Agent 直接调用文献工具。",
       "usage": [
         {
           "title": "打开文献工作台",
@@ -20,7 +20,7 @@
     },
     "en-US": {
       "title": "LitFlow — Literature Knowledge Graph",
-      "description": "LitFlow: explore topic evolution, paper search, knowledge graphs and evidence-grounded survey drafts inside DeerFlow, with agent tools.",
+      "description": "LitFlow: explore topic evolution, paper search, knowledge graphs and evidence-grounded survey drafts inside LitFlow, with agent tools.",
       "usage": [
         {
           "title": "Open the workbench",

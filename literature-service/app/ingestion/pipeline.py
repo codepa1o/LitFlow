@@ -27,7 +27,18 @@ DEFAULT_QUERIES: tuple[str, ...] = (
 )
 
 
-def rebuild_derivatives(settings: Settings, repository: LiteratureRepository) -> dict[str, Any]:
+def rebuild_derivatives(
+    settings: Settings,
+    repository: LiteratureRepository,
+    *,
+    user_id: str | None = None,
+) -> dict[str, Any]:
+    if user_id:
+        return {
+            "revision": repository.get_user_revision(user_id),
+            "papers": repository.count_user_papers(user_id),
+            "userId": user_id,
+        }
     snapshot = repository.load_snapshot()
     dataset = LiteratureDataset(settings, snapshot=snapshot)
     repository.update_topics_and_evolution(dataset)
@@ -59,6 +70,8 @@ class IngestionPipeline:
         queries: list[str] | None = None,
         per_query_limit: int | None = None,
         max_results: int | None = None,
+        user_id: str | None = None,
+        source_run_id: str = "",
     ) -> dict[str, Any]:
         source_names = [
             item.strip().lower()
@@ -142,8 +155,27 @@ class IngestionPipeline:
                     )
             records = list(raw_records.values())
             if self.repository is not None and self.repository.available:
-                persisted = self.repository.upsert_papers(records)
-                derivative = rebuild_derivatives(self.settings, self.repository)
+                persisted = self.repository.upsert_papers(
+                    records,
+                    **(
+                        {
+                            "user_id": user_id,
+                            "added_via": "ingest",
+                            "source_run_id": source_run_id,
+                        }
+                        if user_id
+                        else {}
+                    ),
+                )
+                derivative = (
+                    rebuild_derivatives(
+                        self.settings,
+                        self.repository,
+                        user_id=user_id,
+                    )
+                    if user_id
+                    else rebuild_derivatives(self.settings, self.repository)
+                )
                 inserted = persisted["inserted"]
                 updated = persisted["updated"]
                 skipped += persisted["skipped"]

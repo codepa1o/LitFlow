@@ -221,6 +221,7 @@ class Paper:
     membership: float
     index: int
     doi: str = ""
+    pdf_url: str = ""
     author_relation_notes: str = ""
 
     def to_public_dict(
@@ -241,6 +242,7 @@ class Paper:
             "citations": self.citations,
             "source": self.source,
             "url": self.url,
+            "pdfUrl": self.pdf_url,
             "year": self.year,
             "keywords": self.keywords,
             "venue": self.venue,
@@ -517,6 +519,7 @@ class LiteratureDataset:
                 membership=max(0.0, min(1.0, membership)),
                 index=index,
                 doi=clean_text(raw.get("doi")).lower(),
+                pdf_url=clean_text(raw.get("pdfUrl") or raw.get("pdf_url")),
                 author_relation_notes=clean_text(
                     raw.get("authorRelationNotes") or raw.get("author_relation_notes")
                 ),
@@ -526,7 +529,10 @@ class LiteratureDataset:
         snapshot_evolution = (
             self._snapshot.get("evolution") if self._snapshot is not None else None
         )
-        if snapshot_evolution and snapshot_evolution.get("years"):
+        if self._snapshot is not None and self._snapshot.get("deriveEvolution"):
+            years, series = self._derive_evolution()
+            self.evolution = {"years": years, "series": series}
+        elif snapshot_evolution and snapshot_evolution.get("years"):
             self.evolution = snapshot_evolution
         else:
             self.evolution = self._load_evolution()

@@ -1,7 +1,7 @@
 [project]
 name = "deerflow-extension-literature"
 version = "0.1.0"
-description = "Literature knowledge graph workbench and agent tools for DeerFlow"
+description = "Literature knowledge graph workbench and agent tools for LitFlow"
 requires-python = ">=3.12"
 dependencies = ["deerflow-extension-api>=0.2.11,<0.3"]
 
@@ -14,8 +14,3 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["deerflow_extension_literature"]
-
-[tool.hatch.build.targets.wheel.force-include]
-"deerflow_extension_literature/static" = "deerflow_extension_literature/static"
-"deerflow_extension_literature/ui_manifest.json" = "deerflow_extension_literature/ui_manifest.json"
-"deerflow_extension_literature/deerflow-extension.json" = "deerflow_extension_literature/deerflow-extension.json"
