@@ -293,28 +293,15 @@ export function mountLiteratureWorkbench(root, context) {
   offlineRetry.classList.add("compact");
   offlineBanner.append(icon("warning", 18), offlineText, offlineRetry);
 
-  const hero = make("section", { className: "lit-hero" });
-  const heroTop = make("div", { className: "hero-top" });
-  const heroBadge = make("div", { className: "hero-badge" }, [
-    icon("book", 15),
-    make("span", { text: l("LitFlow 文献知识图谱", "LitFlow — Literature Knowledge Graph") }),
-  ]);
-  const heroTitle = make("h2", { text: l("从文献证据到研究洞察", "From paper evidence to research insight") });
-  const heroSubtitle = make("p", {
-    text: l(
-      "在统一工作台内追踪主题演化、检索论文、探索知识图谱，并生成带证据链的综述草稿。",
-      "Track topic evolution, search papers, explore the knowledge graph and draft evidence-grounded surveys in one workbench.",
-    ),
-  });
-  heroTop.append(heroBadge, heroTitle, heroSubtitle);
-  const statsGrid = make("div", { className: "stats-grid" });
-  const statusRow = make("div", { className: "status-row" });
-  hero.append(heroTop, statsGrid, statusRow);
-
   const tabs = make("nav", {
     className: "lit-tabs",
     attrs: { role: "tablist", "aria-label": l("文献工作台视图", "Literature workbench views") },
   });
+  const healthSummary = make("summary", { className: "lit-health neutral", attrs: { "aria-live": "polite" } });
+  healthSummary.append(make("span", { className: "lit-health-dot" }), make("span", { text: l("正在检查服务", "Checking services") }));
+  const healthPanel = make("div", { className: "lit-health-panel" });
+  const healthDetails = make("details", { className: "lit-health-details" }, [healthSummary, healthPanel]);
+  const navigationRow = make("div", { className: "lit-workbench-nav" });
   const panels = make("div", { className: "tab-panels" });
   const tabConfig = [
     { id: "overview", icon: "sparkles", zh: "总览", en: "Overview" },
@@ -367,7 +354,8 @@ export function mountLiteratureWorkbench(root, context) {
     { signal: lifecycle },
   );
 
-  shell.append(offlineBanner, hero, tabs, panels);
+  navigationRow.append(tabs, healthDetails);
+  shell.append(offlineBanner, navigationRow, panels);
   root.append(styleLink, shell);
 
   const analyticsView = createAnalyticsDashboard({
@@ -412,79 +400,68 @@ export function mountLiteratureWorkbench(root, context) {
     offlineText.replaceChildren();
   };
 
+  function setHealthSummary(tone, label, detail = "") {
+    healthSummary.className = `lit-health ${tone}`;
+    healthSummary.replaceChildren(
+      make("span", { className: "lit-health-dot" }),
+      make("span", { text: label }),
+    );
+    healthSummary.title = detail;
+    healthSummary.setAttribute("aria-label", detail ? `${label}. ${detail}` : label);
+  }
+
+  function healthItem(tone, label, value, detail = "") {
+    return make(
+      "div",
+      {
+        className: "lit-health-item",
+        attrs: detail ? { title: detail } : undefined,
+      },
+      [
+        make("span", { className: `lit-health-dot ${tone}` }),
+        make("span", { className: "lit-health-item-label", text: label }),
+        make("strong", { text: value }),
+      ],
+    );
+  }
+
+  function renderServiceHealth(data) {
+    const graphReady = Boolean(data.graph?.ready);
+    const historyReady = Boolean(data.history?.available);
+    const llmReady = Boolean(data.llm?.configured);
+    const gloveLoaded = Boolean(data.search?.gloveLoaded);
+    const issues = [];
+    if (!graphReady) issues.push(l("图谱引擎未连接，当前使用本地检索", "Graph engine unavailable; using local search"));
+    if (!llmReady) issues.push(l("LLM 未配置，当前使用证据草稿模式", "LLM is not configured; using evidence drafts"));
+    if (!historyReady) issues.push(l("PostgreSQL 历史记录未连接", "PostgreSQL history is unavailable"));
+
+    healthPanel.replaceChildren(
+      healthItem(graphReady ? "good" : "warn", l("图谱引擎", "Graph engine"), graphReady ? l("已就绪", "Ready") : l("本地检索回退", "Local fallback"), data.graph?.error || ""),
+      healthItem(gloveLoaded ? "good" : "info", l("检索索引", "Search index"), gloveLoaded ? l("GloVe 已加载", "GloVe loaded") : l("TF-IDF 混合索引", "TF-IDF hybrid")),
+      healthItem(llmReady ? "good" : "warn", l("综述模型", "Survey model"), llmReady ? `${data.llm.model} ${l("已连接", "ready")}` : l("证据草稿模式", "Evidence drafts only")),
+      healthItem(historyReady ? "good" : "warn", l("历史记录", "History"), historyReady ? l("PostgreSQL 已启用", "PostgreSQL enabled") : l("未连接", "Unavailable")),
+    );
+    if (!issues.length) {
+      setHealthSummary(
+        "good",
+        l("服务正常", "Services ready"),
+        l(
+          `图谱引擎、${llmReady ? data.llm.model : "检索"}与 PostgreSQL 历史记录均已连接`,
+          `Graph engine, ${llmReady ? data.llm.model : "search"} and PostgreSQL history are connected`,
+        ),
+      );
+      return;
+    }
+    setHealthSummary(
+      "warn",
+      issues.length === 1 ? issues[0] : l(`${issues.length} 项服务需关注`, `${issues.length} services need attention`),
+      issues.join(l("；", "; ")),
+    );
+  }
+
   function renderOverview() {
-    statsGrid.replaceChildren();
     if (!overview) return;
-    const stats = [
-      {
-        label: l("论文总量", "Papers"),
-        value: numberFormat.format(overview.paperCount || 0),
-        hint: l("已清洗并索引", "Cleaned and indexed"),
-      },
-      {
-        label: l("研究主题", "Topics"),
-        value: numberFormat.format(overview.topicCount || 0),
-        hint: l("覆盖主题模型结果", "From topic model"),
-      },
-      {
-        label: l("年份跨度", "Year span"),
-        value:
-          overview.yearMin && overview.yearMax
-            ? `${overview.yearMin}–${overview.yearMax}`
-            : "—",
-        hint: l("年度主题结构", "Annual topic structure"),
-      },
-      {
-        label: l("作者数量", "Authors"),
-        value: numberFormat.format(overview.authorCount || 0),
-        hint: l("图谱作者实体", "Author entities"),
-      },
-    ];
-    for (const stat of stats) {
-      statsGrid.append(
-        make("article", { className: "stat-card" }, [
-          make("span", { className: "stat-label", text: stat.label }),
-          make("strong", { className: "stat-value", text: stat.value }),
-          make("span", { className: "stat-hint", text: stat.hint }),
-        ]),
-      );
-    }
-    statusRow.replaceChildren();
-    const graphReady = Boolean(overview.graph?.ready);
-    const historyReady = Boolean(overview.history?.available);
-    const llmReady = Boolean(overview.llm?.configured);
-    const statusChips = [
-      {
-        text: graphReady ? l("图谱引擎就绪", "Graph engine ready") : l("本地检索回退", "Local search fallback"),
-        tone: graphReady ? "good" : "warn",
-        title: overview.graph?.error || "",
-      },
-      {
-        text: overview.search?.gloveLoaded
-          ? l("GloVe 词向量已加载", "GloVe vectors loaded")
-          : l("TF-IDF 混合索引", "TF-IDF hybrid index"),
-        tone: "info",
-      },
-      {
-        text: llmReady
-          ? l(`LLM 已连接 · ${overview.llm.model}`, `LLM ready · ${overview.llm.model}`)
-          : l("证据草稿模式", "Evidence draft mode"),
-        tone: llmReady ? "good" : "muted",
-      },
-      {
-        text: historyReady ? l("PostgreSQL 历史已启用", "PostgreSQL history enabled") : l("历史库未连接", "History unavailable"),
-        tone: historyReady ? "good" : "warn",
-      },
-    ];
-    for (const chip of statusChips) {
-      statusRow.append(
-        make("span", {
-          className: `status-chip ${chip.tone}`,
-          text: chip.text,
-          attrs: chip.title ? { title: chip.title } : undefined,
-        }),
-      );
-    }
+    renderServiceHealth(overview);
     fillTopicSelect();
     renderSurveyStatus();
     if (activeTab === "survey") void loadHistory();
@@ -493,7 +470,7 @@ export function mountLiteratureWorkbench(root, context) {
   async function loadOverview() {
     clearOffline();
     if (!overview) {
-      statsGrid.replaceChildren(loadingCards(1));
+      setHealthSummary("neutral", l("正在检查服务", "Checking services"));
     }
     try {
       const data = await context.callBackend("overview", {});
@@ -504,13 +481,18 @@ export function mountLiteratureWorkbench(root, context) {
     } catch (error) {
       if (!active()) return;
       offline(error);
-      statsGrid.replaceChildren();
-      statusRow.replaceChildren();
+      setHealthSummary(
+        "warn",
+        l("服务暂不可用", "Service unavailable"),
+        truncate(error?.message || String(error || ""), 180),
+      );
+      healthPanel.replaceChildren();
     }
   }
 
   async function selectTab(id) {
     activeTab = id;
+    healthDetails.open = false;
     for (const [tabId, button] of tabButtons) {
       const selected = tabId === id;
       button.classList.toggle("active", selected);
