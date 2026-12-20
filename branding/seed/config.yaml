@@ -27,6 +27,10 @@ models:
     supports_vision: false
     supports_thinking: false
 
+scheduler:
+  enabled: true
+  tool_enabled: true
+
 tool_groups:
   - name: web
   - name: file:read
