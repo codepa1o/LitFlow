@@ -1,3 +1,5 @@
+import { createAnalyticsDashboard } from "./dashboard.mjs";
+
 const ICONS = {
   book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>',
   search:
@@ -315,6 +317,7 @@ export function mountLiteratureWorkbench(root, context) {
   });
   const panels = make("div", { className: "tab-panels" });
   const tabConfig = [
+    { id: "overview", icon: "sparkles", zh: "总览", en: "Overview" },
     { id: "search", icon: "search", zh: "文献检索", en: "Search" },
     { id: "evolution", icon: "chart", zh: "主题演化", en: "Topic evolution" },
     { id: "graph", icon: "graph", zh: "知识图谱", en: "Knowledge graph" },
@@ -366,6 +369,16 @@ export function mountLiteratureWorkbench(root, context) {
 
   shell.append(offlineBanner, hero, tabs, panels);
   root.append(styleLink, shell);
+
+  const analyticsView = createAnalyticsDashboard({
+    icon,
+    l,
+    locale: context.locale,
+    numberFormat,
+    callBackend: (name, payload) => context.callBackend(name, payload),
+    signal: lifecycle,
+  });
+  panelMap.get("overview").append(analyticsView.element);
 
   let overview = null;
   let evolution = null;
@@ -442,7 +455,7 @@ export function mountLiteratureWorkbench(root, context) {
     const llmReady = Boolean(overview.llm?.configured);
     const statusChips = [
       {
-        text: graphReady ? l("Neo4j 已连接", "Neo4j connected") : l("本地检索回退", "Local search fallback"),
+        text: graphReady ? l("图谱引擎就绪", "Graph engine ready") : l("本地检索回退", "Local search fallback"),
         tone: graphReady ? "good" : "warn",
         title: overview.graph?.error || "",
       },
@@ -504,6 +517,8 @@ export function mountLiteratureWorkbench(root, context) {
       button.setAttribute("aria-selected", selected ? "true" : "false");
       panelMap.get(tabId).hidden = !selected;
     }
+    analyticsView.setActive(id === "overview");
+    if (id === "overview") await analyticsView.load();
     if (id === "evolution" && !evolution) await loadEvolution();
     if (id === "graph" && !graphData && !graphLoading) await runGraph();
     if (id === "survey") await loadHistory();
@@ -518,7 +533,7 @@ export function mountLiteratureWorkbench(root, context) {
       make("h3", { text: l("文献检索", "Literature search") }),
       make("p", {
         text: l(
-          "在 Neo4j 图谱中按主题、标题、作者或摘要匹配，或使用混合语义向量寻找相关论文。",
+          "按主题、标题、作者或摘要进行关键词匹配，或使用混合语义向量寻找相关论文。",
           "Match topics, titles, authors or abstracts in Neo4j, or use hybrid semantic retrieval for research questions.",
         ),
       }),
@@ -1811,7 +1826,7 @@ export function mountLiteratureWorkbench(root, context) {
     else context.signal.addEventListener("abort", onHostAbort, { once: true });
   }
 
-  void selectTab("search");
+  void selectTab("overview");
   void loadOverview();
 
   return {

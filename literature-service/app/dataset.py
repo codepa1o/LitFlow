@@ -223,6 +223,10 @@ class Paper:
     doi: str = ""
     pdf_url: str = ""
     author_relation_notes: str = ""
+    added_at: Any = None
+    added_via: str = ""
+    source_query: str = ""
+    last_seen_at: Any = None
 
     def to_public_dict(
         self,
@@ -523,6 +527,10 @@ class LiteratureDataset:
                 author_relation_notes=clean_text(
                     raw.get("authorRelationNotes") or raw.get("author_relation_notes")
                 ),
+                added_at=raw.get("addedAt") or raw.get("added_at"),
+                added_via=clean_text(raw.get("addedVia") or raw.get("added_via")),
+                source_query=clean_text(raw.get("sourceQuery") or raw.get("source_query")),
+                last_seen_at=raw.get("lastSeenAt") or raw.get("last_seen_at"),
             )
             self.papers.append(paper)
         self._compute_topic_stats()

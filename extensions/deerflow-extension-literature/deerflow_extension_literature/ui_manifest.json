@@ -4,6 +4,7 @@
   "files": [
     "static/dist/index.mjs",
     "static/dist/chunks/workbench.mjs",
-    "static/dist/styles.css"
+    "static/dist/styles.css",
+    "static/dist/chunks/dashboard.mjs"
   ]
 }

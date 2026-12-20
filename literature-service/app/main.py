@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .analytics import build_analytics_overview
 from .auth import Actor, AuthenticationError, actor_from_authorization
 from .config import Settings, get_settings
 from .database import LiteratureRepository
@@ -38,6 +39,11 @@ class GraphRequest(BaseModel):
     query: str = Field(default="", max_length=500)
     topic_id: int | None = None
     limit: int = Field(default=36, ge=12, le=60)
+
+
+class AnalyticsRequest(BaseModel):
+    topic_id: int | None = Field(default=None, ge=0, le=100)
+    from_year: int | None = Field(default=None, ge=1900, le=2100)
 
 
 class SurveyRequest(BaseModel):
@@ -436,6 +442,27 @@ async def graph_explore(request: Request, body: GraphRequest) -> dict[str, Any]:
         query=body.query,
         topic_id=body.topic_id,
         limit=body.limit,
+    )
+
+
+@app.post("/api/v1/analytics/overview")
+async def analytics_overview(request: Request, body: AnalyticsRequest) -> dict[str, Any]:
+    actor = _actor(request)
+    settings: Settings = request.app.state.settings
+    repository: LiteratureRepository = request.app.state.repo
+    dataset = await _user_dataset(request, actor)
+    global_revision = int(getattr(request.app.state, "revision", 0))
+    library_revision = global_revision
+    if settings.isolation_enabled and repository.available:
+        library_revision = await asyncio.to_thread(repository.get_user_revision, actor.user_id)
+    return await asyncio.to_thread(
+        build_analytics_overview,
+        dataset,
+        topic_id=body.topic_id,
+        from_year=body.from_year,
+        scope="current_user" if settings.isolation_enabled else "global",
+        dataset_revision=global_revision,
+        library_revision=library_revision,
     )
 
 

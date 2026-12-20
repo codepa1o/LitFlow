@@ -436,7 +436,8 @@ class LiteratureRepository:
                 SELECT p.id, p.title, p.abstract, p.authors, p.citations, p.source,
                        p.url, p.year, p.keywords, p.venue, p.affiliation,
                        p.author_relation_notes, p.subdomain, p.doi, p.pdf_url,
-                       t.topic_id, t.probability
+                       t.topic_id, t.probability, up.added_at, up.added_via,
+                       up.source_query, up.last_seen_at
                 FROM literature_user_papers up
                 JOIN literature_papers p ON p.id = up.paper_id
                 LEFT JOIN literature_paper_topics t ON t.paper_id = p.id
@@ -464,6 +465,10 @@ class LiteratureRepository:
                     "pdfUrl": row[14],
                     "topicId": row[15],
                     "membership": row[16],
+                    "addedAt": row[17],
+                    "addedVia": row[18],
+                    "sourceQuery": row[19],
+                    "lastSeenAt": row[20],
                 }
                 for row in cursor.fetchall()
             ]

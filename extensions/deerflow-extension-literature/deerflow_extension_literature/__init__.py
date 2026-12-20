@@ -282,6 +282,19 @@ class LiteratureClient:
                 ),
                 timeout=self.live_search_timeout,
             )
+        if name == "analytics_overview":
+            request_payload: dict[str, Any] = {}
+            selected_topic = _optional_topic_id(payload)
+            selected_year = _optional_integer(payload, "from_year", 1900, 2100)
+            if selected_topic is not None:
+                request_payload["topic_id"] = selected_topic
+            if selected_year is not None:
+                request_payload["from_year"] = selected_year
+            return await call(
+                "POST",
+                "/api/v1/analytics/overview",
+                request_payload,
+            )
         if name == "graph_explore":
             return await call(
                 "POST",
@@ -639,6 +652,7 @@ def install(registry, config):
     client = LiteratureClient(service_url, float(timeout))
     action_names = (
         "overview",
+        "analytics_overview",
         "health",
         "topics",
         "topic_evolution",
