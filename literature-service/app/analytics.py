@@ -21,9 +21,11 @@ _GENERIC_TERMS = {
 _GENERIC_TERMS.update({
     "biology", "business", "chemistry", "clinical", "computer", "computer science",
     "economics", "education", "engineering", "environmental science", "geography",
-    "humanities", "materials science", "mathematics", "medicine", "medical", "patient",
+    "however", "humanities", "information", "large", "materials science", "mathematics",
+    "medicine", "medical", "patient", "process",
     "patients", "philosophy", "physics", "political science", "psychology", "science",
-    "social science", "sociology", "technology",
+    "social science", "sociology", "technology", "crossref", "unknown", "unknown venue",
+    "various institutions", "various institutions crossref", "unknown institution",
 })
 
 _TOPIC_FALLBACK_COLORS = (
@@ -43,7 +45,13 @@ def _iso(value: Any) -> str | None:
 
 
 def _valid_term(term: str) -> bool:
-    return 3 <= len(term) <= 48 and term not in _GENERIC_TERMS and any(ch.isalpha() for ch in term)
+    return (
+        3 <= len(term) <= 48
+        and term not in _GENERIC_TERMS
+        and "crossref" not in term
+        and not term.startswith("unknown venue")
+        and any(ch.isalpha() for ch in term)
+    )
 
 
 def _top_items(counter: Counter[str], limit: int) -> list[dict[str, Any]]:
@@ -73,6 +81,62 @@ def _paper_ref(paper: Paper, color: str, *, added_at: Any = None) -> dict[str, A
         "addedVia": paper.added_via or None,
         "sourceQuery": paper.source_query or None,
     }
+
+
+def _stratified_year_sample(papers: list[Paper], limit: int = 250) -> list[Paper]:
+    """按年份分层抽样，确保引用与年份散点覆盖每个有数据的年份。"""
+    if limit <= 0:
+        return []
+    valid = [paper for paper in papers if paper.year is not None]
+    if len(valid) <= limit:
+        return valid
+
+    buckets: dict[int, list[Paper]] = defaultdict(list)
+    for paper in valid:
+        buckets[int(paper.year)].append(paper)
+    years = sorted(buckets)
+
+    if limit < len(years):
+        indexes = {
+            round(index * (len(years) - 1) / max(1, limit - 1))
+            for index in range(limit)
+        }
+        years = [year for index, year in enumerate(years) if index in indexes]
+        quotas = {year: 1 for year in years}
+    else:
+        quotas = {year: 1 for year in years}
+        remaining = limit - len(years)
+        while remaining > 0:
+            candidates = [year for year in years if quotas[year] < len(buckets[year])]
+            if not candidates:
+                break
+            year = max(
+                candidates,
+                key=lambda item: (len(buckets[item]) / (quotas[item] + 1), -item),
+            )
+            quotas[year] += 1
+            remaining -= 1
+
+    selected: list[Paper] = []
+    for year in years:
+        ordered = sorted(
+            buckets[year],
+            key=lambda paper: (-paper.citations, paper.title.lower(), paper.id),
+        )
+        quota = quotas[year]
+        if quota >= len(ordered):
+            selected.extend(ordered)
+            continue
+        if quota == 1:
+            selected.append(ordered[0])
+            continue
+        span = len(ordered) - 1
+        selected.extend(
+            ordered[round(index * span / (quota - 1))]
+            for index in range(quota)
+        )
+    selected.sort(key=lambda paper: (paper.year, -paper.citations, paper.title.lower(), paper.id))
+    return selected
 
 
 def build_analytics_overview(
@@ -152,30 +216,50 @@ def build_analytics_overview(
             values.append(sum(1 for p in papers if p.topic_id == row["id"] and p.year == year))
         heatmap.append({"id": row["id"], "name": row["name"], "color": row["color"], "values": values})
 
-    # Bilingual-safe cloud: supplied keyword phrases get highest weight, with title/abstract support.
-    term_scores: dict[str, float] = defaultdict(float)
+    # 兼容中英文术语：以唯一论文覆盖数为主热度，关键词、标题和摘要只提供有界加分，
+    # 加分上限小于一篇论文的基础分，确保覆盖论文更多的术语始终排在前面。
     term_counts: Counter[str] = Counter()
+    term_keyword_counts: Counter[str] = Counter()
+    term_title_counts: Counter[str] = Counter()
+    term_abstract_counts: Counter[str] = Counter()
     term_topics: dict[str, Counter[str]] = defaultdict(Counter)
     paper_terms: list[set[str]] = []
     for paper in papers:
-        per_paper: set[str] = set()
+        keyword_terms: set[str] = set()
+        title_terms: set[str] = set()
+        abstract_terms: set[str] = set()
         for keyword in paper.keywords_list:
             term = " ".join(str(keyword).strip().lower().replace("_", " ").split())
             if _valid_term(term):
-                term_scores[term] += 4.0
-                per_paper.add(term)
+                keyword_terms.add(term)
         for token in tokenize(paper.title):
             if token.isascii() and token.isalpha() and len(token) >= 3 and token not in _GENERIC_TERMS:
-                term_scores[token] += 1.0
-                per_paper.add(token)
+                title_terms.add(token)
         for token in tokenize(paper.abstract):
             if token.isascii() and token.isalpha() and len(token) >= 4 and token not in _GENERIC_TERMS:
-                term_scores[token] += 0.12
-                per_paper.add(token)
+                abstract_terms.add(token)
+        # 摘要词频仅用于增强已由关键词或标题命中的术语，避免 however、information 等泛词
+        # 仅凭摘要频次进入研究热点词云。
+        per_paper = keyword_terms | title_terms
         for term in per_paper:
             term_counts[term] += 1
+            if term in keyword_terms:
+                term_keyword_counts[term] += 1
+            if term in title_terms:
+                term_title_counts[term] += 1
+            if term in abstract_terms:
+                term_abstract_counts[term] += 1
             term_topics[term][paper.topic_name] += 1
         paper_terms.append(per_paper)
+    term_scores = {
+        term: count * 10.0 + min(
+            9.0,
+            term_keyword_counts[term] * 1.5
+            + term_title_counts[term] * 0.8
+            + term_abstract_counts[term] * 0.2,
+        )
+        for term, count in term_counts.items()
+    }
     ranked_terms = sorted(term_scores, key=lambda term: (-term_scores[term], -term_counts[term], term))
     word_cloud = []
     for term in ranked_terms[:48]:
@@ -186,6 +270,9 @@ def build_analytics_overview(
                 "text": term,
                 "score": round(term_scores[term], 2),
                 "count": term_counts[term],
+                "keywordCount": term_keyword_counts[term],
+                "titleCount": term_title_counts[term],
+                "abstractCount": term_abstract_counts[term],
                 "topic": dominant,
                 "color": topics_by_id[dominant_id].color if dominant_id in topics_by_id else "#64748b",
             }
@@ -281,6 +368,7 @@ def build_analytics_overview(
         key=lambda p: (p.added_at.timestamp() if isinstance(p.added_at, datetime) else 0, p.index),
         reverse=True,
     )[:8]
+    scatter_papers = _stratified_year_sample(papers, limit=250)
     scatter = [
         {
             "id": paper.id,
@@ -291,9 +379,8 @@ def build_analytics_overview(
             "color": color_for(paper),
             "authors": len(paper.authors_list),
         }
-        for paper in papers
-        if paper.year is not None
-    ][:250]
+        for paper in scatter_papers
+    ]
 
     quality_fields = (
         ("abstract", "摘要", lambda p: bool(p.abstract)),

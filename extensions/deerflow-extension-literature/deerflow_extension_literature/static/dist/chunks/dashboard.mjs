@@ -279,63 +279,734 @@ function growthChart(growth) {
 function renderWordCloud(entries) {
   if (!entries.length) return emptyChart("暂无可提取的研究术语");
   const max = Math.max(...entries.map((entry) => entry.score), 1);
-  const min = Math.min(...entries.map((entry) => entry.score), max);
   const cloud = make("div", { className: "dash-cloud", attrs: { role: "img", "aria-label": "research keyword word cloud" } });
   entries.forEach((entry, index) => {
-    const ratio = max === min ? 0.65 : (entry.score - min) / (max - min);
-    const size = 13 + ratio * 25;
+    const ratio = Math.pow(Math.max(0, entry.score) / max, 1.7);
+    const wordCount = String(entry.text || "").trim().split(/\s+/).filter(Boolean).length;
+    const phraseFactor = Math.max(0.84, 1 - Math.max(0, wordCount - 1) * 0.055);
+    const size = 12 + ratio * phraseFactor * 34;
     const color = entry.color && entry.color !== "#64748b" ? entry.color : PALETTE[index % PALETTE.length];
-    const span = make("span", { className: "dash-cloud-word", text: entry.text, attrs: { title: entry.text + " · 出现 " + entry.count + " 篇 · 热度 " + entry.score }, style: { fontSize: size.toFixed(1) + "px", color, fontWeight: String(540 + Math.round(ratio * 260)), opacity: String(0.64 + ratio * 0.36), animationDelay: ((index % 12) * 35) + "ms" } });
+    const evidence = [
+      "出现 " + entry.count + " 篇",
+      entry.keywordCount ? "关键词 " + entry.keywordCount : "",
+      entry.titleCount ? "标题 " + entry.titleCount : "",
+      entry.abstractCount ? "摘要 " + entry.abstractCount : "",
+      "热度 " + entry.score,
+    ].filter(Boolean).join(" · ");
+    const span = make("span", {
+      className: "dash-cloud-word",
+      text: entry.text,
+      attrs: { title: entry.text + " · " + evidence },
+      style: {
+        fontSize: size.toFixed(1) + "px",
+        color,
+        fontWeight: String(460 + Math.round(ratio * 300)),
+        opacity: String(0.58 + ratio * 0.38),
+        animationDelay: ((index % 12) * 35) + "ms",
+      },
+    });
     cloud.append(span);
   });
   return cloud;
 }
 
+function clampNumber(value, minimum, maximum) {
+  return Math.min(maximum, Math.max(minimum, value));
+}
+
+function layoutNetworkNodes(nodes, edges, width, height) {
+  const positions = new Map();
+  const count = Math.max(1, nodes.length);
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  const baseRadius = Math.min(width, height) * 0.3;
+  nodes.forEach((node, index) => {
+    const radius = baseRadius * Math.sqrt((index + 1) / count);
+    const angle = index * goldenAngle;
+    positions.set(node.id, {
+      x: width / 2 + Math.cos(angle) * radius,
+      y: height / 2 + Math.sin(angle) * radius * 0.8,
+      vx: 0,
+      vy: 0,
+    });
+  });
+  const maxEdge = Math.max(...edges.map((edge) => Number(edge.weight || 1)), 1);
+  for (let iteration = 0; iteration < 180; iteration++) {
+    const points = [...positions.entries()];
+    for (let leftIndex = 0; leftIndex < points.length; leftIndex++) {
+      const [leftId, left] = points[leftIndex];
+      for (let rightIndex = leftIndex + 1; rightIndex < points.length; rightIndex++) {
+        const [rightId, right] = points[rightIndex];
+        const dx = right.x - left.x;
+        const dy = right.y - left.y;
+        const distance = Math.max(8, Math.hypot(dx, dy));
+        const force = 5200 / (distance * distance);
+        const fx = (dx / distance) * force;
+        const fy = (dy / distance) * force;
+        const leftItem = positions.get(leftId);
+        const rightItem = positions.get(rightId);
+        leftItem.vx -= fx;
+        leftItem.vy -= fy;
+        rightItem.vx += fx;
+        rightItem.vy += fy;
+      }
+    }
+    for (const edge of edges) {
+      const left = positions.get(edge.source);
+      const right = positions.get(edge.target);
+      if (!left || !right) continue;
+      const dx = right.x - left.x;
+      const dy = right.y - left.y;
+      const distance = Math.max(1, Math.hypot(dx, dy));
+      const strength = Number(edge.weight || 1) / maxEdge;
+      const desired = 104 - strength * 34;
+      const force = (distance - desired) * (0.018 + strength * 0.012);
+      const fx = (dx / distance) * force;
+      const fy = (dy / distance) * force;
+      left.vx += fx;
+      left.vy += fy;
+      right.vx -= fx;
+      right.vy -= fy;
+    }
+    for (const point of positions.values()) {
+      point.vx += (width / 2 - point.x) * 0.004;
+      point.vy += (height / 2 - point.y) * 0.004;
+      point.vx *= 0.8;
+      point.vy *= 0.8;
+      const speed = Math.hypot(point.vx, point.vy);
+      if (speed > 11) {
+        point.vx = (point.vx / speed) * 11;
+        point.vy = (point.vy / speed) * 11;
+      }
+      point.x += point.vx;
+      point.y += point.vy;
+    }
+  }
+  const points = [...positions.values()];
+  const minX = Math.min(...points.map((point) => point.x));
+  const maxX = Math.max(...points.map((point) => point.x));
+  const minY = Math.min(...points.map((point) => point.y));
+  const maxY = Math.max(...points.map((point) => point.y));
+  const marginX = 64;
+  const marginTop = 68;
+  const marginBottom = 40;
+  const spanX = Math.max(1, maxX - minX);
+  const spanY = Math.max(1, maxY - minY);
+  const availableHeight = height - marginTop - marginBottom;
+  const scale = Math.min((width - marginX * 2) / spanX, availableHeight / spanY, 1.55);
+  const offsetX = (width - spanX * scale) / 2;
+  const offsetY = marginTop + (availableHeight - spanY * scale) / 2;
+  for (const point of positions.values()) {
+    point.x = offsetX + (point.x - minX) * scale;
+    point.y = offsetY + (point.y - minY) * scale;
+  }
+  return positions;
+}
+
 function networkChart(nodes, edges, options = {}) {
   if (!nodes.length) return emptyChart(options.empty || "暂无关系网络数据");
-  const width = 560;
-  const height = 250;
-  const centerX = width / 2;
-  const centerY = height / 2;
-  const radius = Math.min(100, Math.max(54, nodes.length * 5));
-  const positions = new Map();
-  nodes.forEach((node, index) => {
-    const angle = (index / nodes.length) * Math.PI * 2 - Math.PI / 2;
-    const wobble = index % 2 === 0 ? 1 : 0.78;
-    positions.set(node.id, { x: centerX + Math.cos(angle) * radius * wobble, y: centerY + Math.sin(angle) * radius * wobble * 0.78 });
-  });
-  const weights = nodes.map((node) => Number(node.weight || 1));
-  const maxWeight = Math.max(...weights, 1);
-  const graph = svg("svg", { viewBox: "0 0 " + width + " " + height, class: "dash-svg dash-network", role: "img", "aria-label": options.title || "relationship network" });
-  const maxEdge = Math.max(...edges.map((edge) => Number(edge.weight || 1)), 1);
-  for (const edge of edges) {
-    const from = positions.get(edge.source);
-    const to = positions.get(edge.target);
-    if (!from || !to) continue;
-    const line = svg("line", { x1: from.x, y1: from.y, x2: to.x, y2: to.y, stroke: options.edgeColor || "#6366f1", "stroke-width": 0.7 + (edge.weight / maxEdge) * 2.4, "stroke-opacity": 0.12 + (edge.weight / maxEdge) * 0.32, class: "dash-network-edge" });
-    line.append(svg("title", {}, edge.source + " ↔ " + edge.target + " · " + edge.weight + " 次"));
-    graph.append(line);
+  const store = options.stateStore;
+  const stateKey = options.stateKey || options.title || "network";
+  let controller = store?.get(stateKey);
+  if (!controller) {
+    controller = createNetworkController(nodes, edges, options);
+    store?.set(stateKey, controller);
+  } else {
+    controller.update(nodes, edges, options);
   }
-  nodes.forEach((node, index) => {
-    const point = positions.get(node.id);
-    const weight = Number(node.weight || 1);
-    const r = 5 + Math.sqrt(weight / maxWeight) * 10;
-    const color = node.color || (options.colorFor ? options.colorFor(node, index) : PALETTE[index % PALETTE.length]);
-    const label = String(node.label || node.id || "");
-    const tip = label + " · " + (options.describe ? options.describe(node) : weight);
-    const group = svg("g", {
-      class: "dash-network-node dash-chart-hit",
-      tabindex: "0",
-      role: "img",
-      "aria-label": tip,
-      "data-tip": tip,
-    });
-    group.append(svg("circle", { cx: point.x, cy: point.y, r: r + 4, fill: color, opacity: 0.1 }), svg("circle", { cx: point.x, cy: point.y, r, fill: color, stroke: "var(--lit-card, #fff)", "stroke-width": 2 }));
-    const labelX = point.x + (point.x >= centerX ? 8 : -8);
-    group.append(svg("text", { x: labelX, y: point.y + 3, "text-anchor": point.x >= centerX ? "start" : "end", class: "dash-network-label" }, label.length > 20 ? label.slice(0, 19) + "…" : label));
-    graph.append(group);
+  const host = make("div", { className: "dash-network-host" });
+  controller.attach(host);
+  return host;
+}
+
+function createNetworkController(initialNodes, initialEdges, options) {
+  const width = 760;
+  const height = 420;
+  const minimumZoom = 0.5;
+  const maximumZoom = 4;
+  const labels = options.labels || {};
+  const events = new AbortController();
+  const state = {
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    selectedId: null,
+    hoverId: null,
+    expanded: false,
+    topologyKey: "",
+    positions: new Map(),
+    pinned: new Set(),
+  };
+  let nodes = initialNodes;
+  let edges = initialEdges;
+  let nodeElements = new Map();
+  let edgeElements = new Map();
+  let drag = null;
+  let activePointers = new Map();
+  let pinch = null;
+  let lastNodeDragEnd = 0;
+  let lastPanEnd = 0;
+  let modal = null;
+  let modalEvents = null;
+  let mount = null;
+  let disposed = false;
+
+  const host = make("div", { className: "dash-network-host" });
+  const stage = make("div", { className: "dash-network-stage", attrs: { "data-network": options.stateKey || "" } });
+  const tooltip = make("div", { className: "dash-network-tooltip", attrs: { hidden: true, role: "tooltip" } });
+  const detail = make("aside", { className: "dash-network-detail", attrs: { hidden: true } });
+  const toolbar = make("div", { className: "dash-network-toolbar", attrs: { role: "toolbar", "aria-label": labels.toolbar || "Graph controls" } });
+  const zoomOutButton = make("button", { text: "−", attrs: { type: "button", "aria-label": labels.zoomOut || "Zoom out", title: labels.zoomOut || "Zoom out" } });
+  const zoomReadout = make("button", { className: "dash-network-zoom", text: "100%", attrs: { type: "button", "aria-label": labels.fit || "Fit", title: labels.fit || "Fit", "aria-live": "polite" } });
+  const zoomInButton = make("button", { text: "+", attrs: { type: "button", "aria-label": labels.zoomIn || "Zoom in", title: labels.zoomIn || "Zoom in" } });
+  const fitButton = make("button", { text: labels.fit || "Fit", attrs: { type: "button", title: labels.fit || "Fit" } });
+  const resetButton = make("button", { text: labels.reset || "Reset", attrs: { type: "button", title: labels.reset || "Reset layout" } });
+  const expandButton = make("button", { text: labels.expand || "Expand", attrs: { type: "button", title: labels.expand || "Expand" } });
+  toolbar.append(zoomOutButton, zoomReadout, zoomInButton, fitButton, resetButton, expandButton);
+
+  const graph = svg("svg", {
+    viewBox: "0 0 " + width + " " + height,
+    class: "dash-svg dash-network",
+    role: "img",
+    "aria-label": options.title || "relationship network",
   });
-  return chartFrame(graph);
+  const viewport = svg("g", { class: "dash-network-viewport" });
+  const edgeLayer = svg("g", { class: "dash-network-edges" });
+  const nodeLayer = svg("g", { class: "dash-network-nodes" });
+  viewport.append(edgeLayer, nodeLayer);
+  graph.append(viewport);
+  stage.append(graph, toolbar, tooltip, detail);
+
+  function applyTransform() {
+    viewport.setAttribute(
+      "transform",
+      "translate(" + state.panX.toFixed(2) + " " + state.panY.toFixed(2) + ") scale(" + state.zoom.toFixed(4) + ")",
+    );
+    zoomReadout.textContent = Math.round(state.zoom * 100) + "%";
+    graph.classList.toggle("show-all-labels", state.zoom >= 1.3);
+  }
+
+  function clientToGraph(event) {
+    const rect = graph.getBoundingClientRect();
+    return {
+      x: ((event.clientX - rect.left) / Math.max(1, rect.width)) * width,
+      y: ((event.clientY - rect.top) / Math.max(1, rect.height)) * height,
+      rect,
+    };
+  }
+
+  function zoomAt(clientX, clientY, factor) {
+    const rect = graph.getBoundingClientRect();
+    const focusX = ((clientX - rect.left) / Math.max(1, rect.width)) * width;
+    const focusY = ((clientY - rect.top) / Math.max(1, rect.height)) * height;
+    const nextZoom = clampNumber(state.zoom * factor, minimumZoom, maximumZoom);
+    const ratio = nextZoom / state.zoom;
+    state.panX = focusX - (focusX - state.panX) * ratio;
+    state.panY = focusY - (focusY - state.panY) * ratio;
+    state.zoom = nextZoom;
+    applyTransform();
+  }
+
+  function zoomAtCenter(factor) {
+    const rect = graph.getBoundingClientRect();
+    zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, factor);
+  }
+
+  function fitView() {
+    const points = [...state.positions.values()];
+    if (!points.length) return;
+    const minX = Math.min(...points.map((point) => point.x));
+    const maxX = Math.max(...points.map((point) => point.x));
+    const minY = Math.min(...points.map((point) => point.y));
+    const maxY = Math.max(...points.map((point) => point.y));
+    const padding = 48;
+    const spanX = Math.max(1, maxX - minX);
+    const spanY = Math.max(1, maxY - minY);
+    state.zoom = clampNumber(Math.min((width - padding * 2) / spanX, (height - padding * 2) / spanY, 1.6), minimumZoom, maximumZoom);
+    state.panX = width / 2 - ((minX + maxX) / 2) * state.zoom;
+    state.panY = height / 2 - ((minY + maxY) / 2) * state.zoom;
+    applyTransform();
+  }
+
+  function updateNodePosition(nodeId) {
+    const point = state.positions.get(nodeId);
+    const item = nodeElements.get(nodeId);
+    if (!point || !item) return;
+    item.group.setAttribute("transform", "translate(" + point.x.toFixed(2) + " " + point.y.toFixed(2) + ")");
+    const rightSide = point.x >= width / 2;
+    item.label.setAttribute("x", rightSide ? item.radius + 7 : -(item.radius + 7));
+    item.label.setAttribute("text-anchor", rightSide ? "start" : "end");
+  }
+
+  function updateEdgePosition(key) {
+    const item = edgeElements.get(key);
+    if (!item) return;
+    const left = state.positions.get(item.edge.source);
+    const right = state.positions.get(item.edge.target);
+    if (!left || !right) return;
+    item.line.setAttribute("x1", left.x.toFixed(2));
+    item.line.setAttribute("y1", left.y.toFixed(2));
+    item.line.setAttribute("x2", right.x.toFixed(2));
+    item.line.setAttribute("y2", right.y.toFixed(2));
+  }
+
+  function connectedInfo(nodeId) {
+    const info = new Map();
+    for (const edge of edges) {
+      const other = edge.source === nodeId ? edge.target : edge.target === nodeId ? edge.source : null;
+      if (!other) continue;
+      info.set(other, (info.get(other) || 0) + Number(edge.weight || 1));
+    }
+    return [...info.entries()]
+      .map(([id, weight]) => ({ id, weight }))
+      .sort((left, right) => right.weight - left.weight);
+  }
+
+  function refreshHighlight() {
+    const focusId = state.hoverId || state.selectedId;
+    const neighbors = new Set(focusId ? connectedInfo(focusId).map((item) => item.id) : []);
+    for (const [nodeId, item] of nodeElements) {
+      item.group.classList.toggle("selected", nodeId === state.selectedId);
+      item.group.classList.toggle("highlight", Boolean(focusId && neighbors.has(nodeId)));
+      item.group.classList.toggle("dim", Boolean(focusId && nodeId !== focusId && !neighbors.has(nodeId)));
+    }
+    for (const item of edgeElements.values()) {
+      const touchesFocus = Boolean(focusId && (item.edge.source === focusId || item.edge.target === focusId));
+      item.line.classList.toggle("highlight", touchesFocus);
+      item.line.classList.toggle("dim", Boolean(focusId && !touchesFocus));
+    }
+  }
+
+  function hideTooltip() {
+    tooltip.hidden = true;
+  }
+
+  function showTooltip(text, event, target) {
+    tooltip.textContent = text;
+    tooltip.hidden = false;
+    const stageRect = stage.getBoundingClientRect();
+    const targetRect = target?.getBoundingClientRect?.();
+    const hasPointer = Number.isFinite(event?.clientX) && Number.isFinite(event?.clientY) && event.clientX > 0;
+    const rawX = hasPointer ? event.clientX - stageRect.left + 12 : (targetRect?.left || stageRect.left) - stageRect.left + 12;
+    const rawY = hasPointer ? event.clientY - stageRect.top - tooltip.offsetHeight - 10 : (targetRect?.top || stageRect.top) - stageRect.top - tooltip.offsetHeight - 8;
+    tooltip.style.left = Math.max(8, Math.min(stageRect.width - tooltip.offsetWidth - 8, rawX)) + "px";
+    tooltip.style.top = Math.max(8, Math.min(stageRect.height - tooltip.offsetHeight - 8, rawY)) + "px";
+  }
+
+  function renderDetail(nodeId) {
+    const node = nodes.find((item) => item.id === nodeId);
+    if (!node) {
+      detail.hidden = true;
+      detail.replaceChildren();
+      return;
+    }
+    const relations = connectedInfo(nodeId);
+    const nodeById = new Map(nodes.map((item) => [item.id, item]));
+    const rows = options.detailRows ? options.detailRows(node, relations) : [[options.detailMetric || labels.metric || "Value", node.weight]];
+    const head = make("div", { className: "dash-network-detail-head" }, [
+      make("div", {}, [
+        make("span", { className: "dash-network-detail-type", text: options.typeLabel || "" }),
+        make("strong", { text: node.label || node.id }),
+      ]),
+      make("button", { className: "dash-network-detail-close", text: "×", attrs: { type: "button", "aria-label": labels.close || "Close", title: labels.close || "Close" } }),
+    ]);
+    head.lastElementChild.addEventListener("click", () => selectNode(null), { signal: events.signal });
+    detail.replaceChildren(head);
+    if (rows.length) {
+      const list = make("dl", { className: "dash-network-detail-list" });
+      for (const [label, value] of rows) {
+        if (value === null || value === undefined || value === "") continue;
+        list.append(make("div", {}, [make("dt", { text: label }), make("dd", { text: String(value) })]));
+      }
+      detail.append(list);
+    }
+    if (relations.length) {
+      detail.append(make("span", { className: "dash-network-detail-subtitle", text: options.relationLabel || labels.relations || "Connections" }));
+      const relationList = make("div", { className: "dash-network-detail-relations" });
+      for (const relation of relations.slice(0, 8)) {
+        const neighbor = nodeById.get(relation.id);
+        if (!neighbor) continue;
+        const button = make("button", { attrs: { type: "button", title: neighbor.label || neighbor.id } }, [
+          make("span", { text: neighbor.label || neighbor.id }),
+          make("small", { text: options.relationValue ? options.relationValue(relation.weight) : String(relation.weight) }),
+        ]);
+        button.addEventListener("click", () => {
+          selectNode(relation.id);
+          centerOnNode(relation.id);
+        }, { signal: events.signal });
+        relationList.append(button);
+      }
+      detail.append(relationList);
+    }
+    detail.hidden = false;
+  }
+
+  function selectNode(nodeId) {
+    state.selectedId = nodeId && nodes.some((node) => node.id === nodeId) ? nodeId : null;
+    refreshHighlight();
+    if (state.selectedId) renderDetail(state.selectedId);
+    else {
+      detail.hidden = true;
+      detail.replaceChildren();
+    }
+  }
+
+  function centerOnNode(nodeId, targetZoom) {
+    const point = state.positions.get(nodeId);
+    if (!point) return;
+    state.zoom = clampNumber(targetZoom || Math.max(1.55, Math.min(state.zoom, 2.2)), minimumZoom, maximumZoom);
+    state.panX = width / 2 - point.x * state.zoom;
+    state.panY = height / 2 - point.y * state.zoom;
+    applyTransform();
+  }
+
+  function rebuildLayers() {
+    edgeLayer.replaceChildren();
+    nodeLayer.replaceChildren();
+    edgeElements = new Map();
+    nodeElements = new Map();
+    const maxWeight = Math.max(...nodes.map((node) => Number(node.weight || 1)), 1);
+    const maxEdge = Math.max(...edges.map((edge) => Number(edge.weight || 1)), 1);
+    const prominentIds = new Set(
+      [...nodes]
+        .sort((left, right) => Number(right.weight || 0) - Number(left.weight || 0))
+        .slice(0, options.alwaysLabelCount ?? 8)
+        .map((node) => node.id),
+    );
+    edges.forEach((edge, index) => {
+      const key = edge.source + "::" + edge.target + "::" + index;
+      const line = svg("line", {
+        class: "dash-network-edge",
+        stroke: options.edgeColor || "#6366f1",
+        "stroke-width": 0.75 + (Number(edge.weight || 1) / maxEdge) * 2.6,
+        "stroke-opacity": 0.16 + (Number(edge.weight || 1) / maxEdge) * 0.42,
+      });
+      const relationText = (weight) => (options.relationValue ? options.relationValue(weight) : String(weight));
+      line.addEventListener("pointerenter", (event) => {
+        const source = nodes.find((node) => node.id === edge.source);
+        const target = nodes.find((node) => node.id === edge.target);
+        showTooltip((source?.label || edge.source) + " ↔ " + (target?.label || edge.target) + " · " + relationText(edge.weight), event, line);
+      }, { signal: events.signal });
+      line.addEventListener("pointermove", (event) => showTooltip(tooltip.textContent, event, line), { signal: events.signal });
+      line.addEventListener("pointerleave", hideTooltip, { signal: events.signal });
+      edgeElements.set(key, { edge, line });
+      edgeLayer.append(line);
+    });
+    nodes.forEach((node, index) => {
+      const weight = Number(node.weight || 1);
+      const radius = 5.5 + Math.sqrt(weight / maxWeight) * 12.5;
+      const color = node.color || (options.colorFor ? options.colorFor(node, index) : PALETTE[index % PALETTE.length]);
+      const labelText = String(node.label || node.id || "");
+      const tip = options.tooltip ? options.tooltip(node) : labelText + " · " + (options.describe ? options.describe(node) : weight);
+      const group = svg("g", {
+        class: "dash-network-node" + (prominentIds.has(node.id) ? " label-prominent" : " label-muted"),
+        tabindex: "0",
+        role: "button",
+        "aria-label": tip,
+        "data-id": node.id,
+      });
+      group.append(
+        svg("circle", { r: radius + 5, fill: color, opacity: 0.1, class: "dash-network-halo" }),
+        svg("circle", { r: radius, fill: color, stroke: "var(--lit-card, #fff)", "stroke-width": 2, class: "dash-network-dot" }),
+      );
+      const label = svg("text", { y: 3.5, class: "dash-network-label" }, labelText.length > 23 ? labelText.slice(0, 22) + "…" : labelText);
+      group.append(label);
+      group.addEventListener("pointerenter", (event) => {
+        state.hoverId = node.id;
+        refreshHighlight();
+        showTooltip(tip, event, group);
+      }, { signal: events.signal });
+      group.addEventListener("pointermove", (event) => showTooltip(tip, event, group), { signal: events.signal });
+      group.addEventListener("pointerleave", () => {
+        state.hoverId = null;
+        hideTooltip();
+        refreshHighlight();
+      }, { signal: events.signal });
+      group.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0 && event.pointerType === "mouse") return;
+        event.stopPropagation();
+        event.preventDefault();
+        const point = state.positions.get(node.id);
+        const coordinates = clientToGraph(event);
+        drag = {
+          type: "node",
+          id: node.id,
+          pointerId: event.pointerId,
+          startX: coordinates.x,
+          startY: coordinates.y,
+          originX: point?.x || 0,
+          originY: point?.y || 0,
+          moved: false,
+        };
+        graph.setPointerCapture(event.pointerId);
+        hideTooltip();
+      }, { signal: events.signal });
+      group.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (Date.now() - lastNodeDragEnd < 80) return;
+        selectNode(node.id);
+      }, { signal: events.signal });
+      group.addEventListener("dblclick", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        selectNode(node.id);
+        centerOnNode(node.id, Math.max(1.65, state.zoom * 1.25));
+      }, { signal: events.signal });
+      group.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        selectNode(node.id);
+      }, { signal: events.signal });
+      nodeElements.set(node.id, { node, group, label, radius, color });
+      nodeLayer.append(group);
+    });
+    for (const nodeId of state.positions.keys()) updateNodePosition(nodeId);
+    for (const key of edgeElements.keys()) updateEdgePosition(key);
+    refreshHighlight();
+    if (state.selectedId) renderDetail(state.selectedId);
+    else detail.hidden = true;
+  }
+
+  function topologyKeyFor(nodeList, edgeList) {
+    return nodeList.map((node) => node.id).sort().join("|") + "::" + edgeList.map((edge) => edge.source + ">" + edge.target).sort().join("|");
+  }
+
+  function updateData(nextNodes, nextEdges, nextOptions = {}) {
+    if (disposed) return;
+    nodes = nextNodes;
+    edges = nextEdges;
+    options = { ...options, ...nextOptions };
+    const topologyKey = topologyKeyFor(nodes, edges);
+    if (topologyKey !== state.topologyKey || state.positions.size !== nodes.length) {
+      const layout = layoutNetworkNodes(nodes, edges, width, height);
+      const nextPositions = new Map();
+      for (const node of nodes) {
+        const candidate = state.positions.get(node.id) || layout.get(node.id);
+        nextPositions.set(node.id, { x: candidate.x, y: candidate.y });
+      }
+      state.positions = nextPositions;
+      state.topologyKey = topologyKey;
+      const validIds = new Set(nodes.map((node) => node.id));
+      state.pinned = new Set([...state.pinned].filter((id) => validIds.has(id)));
+      if (state.selectedId && !validIds.has(state.selectedId)) state.selectedId = null;
+      if (state.hoverId && !validIds.has(state.hoverId)) state.hoverId = null;
+    }
+    rebuildLayers();
+    applyTransform();
+  }
+
+  function resetLayout() {
+    state.positions = layoutNetworkNodes(nodes, edges, width, height);
+    state.pinned.clear();
+    state.hoverId = null;
+    state.selectedId = null;
+    detail.hidden = true;
+    rebuildLayers();
+    fitView();
+  }
+
+  function updateExpandLabel() {
+    expandButton.textContent = state.expanded ? labels.collapse || "Close" : labels.expand || "Expand";
+    expandButton.title = state.expanded ? labels.collapse || "Close" : labels.expand || "Expand";
+  }
+
+  function closeModal() {
+    if (!modal) return;
+    modalEvents?.abort();
+    modalEvents = null;
+    modal.remove();
+    modal = null;
+    state.expanded = false;
+    if (mount?.isConnected) mount.replaceChildren(stage);
+    else host.append(stage);
+    updateExpandLabel();
+  }
+
+  function openModal() {
+    if (!options.overlayHost || state.expanded) return;
+    state.expanded = true;
+    modalEvents = new AbortController();
+    const dialog = make("div", { className: "dash-network-dialog", attrs: { role: "dialog", "aria-modal": "true", "aria-label": options.title || "relationship network", tabindex: "-1" } });
+    const header = make("header", { className: "dash-network-dialog-head" }, [
+      make("div", {}, [make("strong", { text: options.displayTitle || options.title || "" }), make("span", { text: options.subtitle || labels.expandedHint || "" })]),
+      make("button", { className: "dash-network-dialog-close", text: "×", attrs: { type: "button", "aria-label": labels.close || "Close", title: labels.close || "Close" } }),
+    ]);
+    header.lastElementChild.addEventListener("click", closeModal, { signal: modalEvents.signal });
+    const body = make("div", { className: "dash-network-dialog-body" });
+    modal = make("div", { className: "dash-network-modal" }, [dialog]);
+    dialog.append(header, body);
+    body.append(stage);
+    modal.addEventListener("click", (event) => {
+      if (event.target === modal) closeModal();
+    }, { signal: modalEvents.signal });
+    modal.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeModal();
+      }
+    }, { signal: modalEvents.signal });
+    options.overlayHost.append(modal);
+    if (mount) mount.replaceChildren(make("div", { className: "dash-network-expanded-placeholder", text: labels.expandedPlaceholder || "" }));
+    updateExpandLabel();
+    dialog.focus();
+  }
+
+  zoomOutButton.addEventListener("click", () => zoomAtCenter(1 / 1.22), { signal: events.signal });
+  zoomInButton.addEventListener("click", () => zoomAtCenter(1.22), { signal: events.signal });
+  zoomReadout.addEventListener("click", fitView, { signal: events.signal });
+  fitButton.addEventListener("click", fitView, { signal: events.signal });
+  resetButton.addEventListener("click", resetLayout, { signal: events.signal });
+  expandButton.addEventListener("click", () => (state.expanded ? closeModal() : openModal()), { signal: events.signal });
+
+  graph.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    const delta = event.deltaMode === 1 ? event.deltaY * 18 : event.deltaMode === 2 ? event.deltaY * 420 : event.deltaY;
+    zoomAt(event.clientX, event.clientY, Math.exp(-delta * 0.0015));
+  }, { passive: false, signal: events.signal });
+
+  graph.addEventListener("pointerdown", (event) => {
+    if (event.target.closest?.(".dash-network-node")) return;
+    if (event.button !== 0 && event.pointerType === "mouse") return;
+    const coordinates = clientToGraph(event);
+    activePointers.set(event.pointerId, { x: coordinates.x, y: coordinates.y, clientX: event.clientX, clientY: event.clientY });
+    graph.setPointerCapture(event.pointerId);
+    graph.classList.add("is-panning");
+    hideTooltip();
+    if (activePointers.size === 2) {
+      const points = [...activePointers.values()];
+      pinch = {
+        distance: Math.max(1, Math.hypot(points[1].clientX - points[0].clientX, points[1].clientY - points[0].clientY)),
+        midX: (points[0].clientX + points[1].clientX) / 2,
+        midY: (points[0].clientY + points[1].clientY) / 2,
+      };
+    }
+  }, { signal: events.signal });
+
+  graph.addEventListener("pointermove", (event) => {
+    if (drag?.type === "node" && drag.pointerId === event.pointerId) {
+      const coordinates = clientToGraph(event);
+      const dx = coordinates.x - drag.startX;
+      const dy = coordinates.y - drag.startY;
+      if (Math.hypot(dx, dy) > 3) drag.moved = true;
+      if (!drag.moved) return;
+      const point = state.positions.get(drag.id);
+      if (!point) return;
+      point.x = clampNumber(drag.originX + dx, 8, width - 8);
+      point.y = clampNumber(drag.originY + dy, 8, height - 8);
+      state.pinned.add(drag.id);
+      updateNodePosition(drag.id);
+      for (const [key, item] of edgeElements) {
+        if (item.edge.source === drag.id || item.edge.target === drag.id) updateEdgePosition(key);
+      }
+      return;
+    }
+    if (!activePointers.has(event.pointerId)) return;
+    const coordinates = clientToGraph(event);
+    const previous = activePointers.get(event.pointerId);
+    activePointers.set(event.pointerId, { x: coordinates.x, y: coordinates.y, clientX: event.clientX, clientY: event.clientY });
+    if (activePointers.size >= 2 && pinch) {
+      const points = [...activePointers.values()];
+      const distance = Math.max(1, Math.hypot(points[1].clientX - points[0].clientX, points[1].clientY - points[0].clientY));
+      const midX = (points[0].clientX + points[1].clientX) / 2;
+      const midY = (points[0].clientY + points[1].clientY) / 2;
+      const rect = graph.getBoundingClientRect();
+      const previousMidX = ((pinch.midX - rect.left) / Math.max(1, rect.width)) * width;
+      const previousMidY = ((pinch.midY - rect.top) / Math.max(1, rect.height)) * height;
+      const nextZoom = clampNumber(state.zoom * (distance / pinch.distance), minimumZoom, maximumZoom);
+      const ratio = nextZoom / state.zoom;
+      state.panX = previousMidX - (previousMidX - state.panX) * ratio + ((midX - pinch.midX) / Math.max(1, rect.width)) * width;
+      state.panY = previousMidY - (previousMidY - state.panY) * ratio + ((midY - pinch.midY) / Math.max(1, rect.height)) * height;
+      state.zoom = nextZoom;
+      pinch = { distance, midX, midY };
+      applyTransform();
+      return;
+    }
+    state.panX += coordinates.x - previous.x;
+    state.panY += coordinates.y - previous.y;
+    applyTransform();
+    lastPanEnd = Date.now();
+  }, { signal: events.signal });
+
+  function finishPointer(event) {
+    if (drag?.type === "node" && drag.pointerId === event.pointerId) {
+      const draggedId = drag.id;
+      const moved = drag.moved;
+      lastNodeDragEnd = Date.now();
+      drag = null;
+      if (graph.hasPointerCapture(event.pointerId)) graph.releasePointerCapture(event.pointerId);
+      if (!moved) selectNode(draggedId);
+      return;
+    }
+    if (activePointers.has(event.pointerId)) {
+      activePointers.delete(event.pointerId);
+      if (graph.hasPointerCapture(event.pointerId)) graph.releasePointerCapture(event.pointerId);
+      if (activePointers.size < 2) pinch = null;
+      if (!activePointers.size) graph.classList.remove("is-panning");
+    }
+  }
+  graph.addEventListener("pointerup", finishPointer, { signal: events.signal });
+  graph.addEventListener("pointercancel", finishPointer, { signal: events.signal });
+  graph.addEventListener("click", (event) => {
+    if (Date.now() - lastPanEnd < 80 || Date.now() - lastNodeDragEnd < 80) return;
+    if (event.target.closest?.(".dash-network-node,.dash-network-edge")) return;
+    selectNode(null);
+  }, { signal: events.signal });
+
+  stage.addEventListener("keydown", (event) => {
+    if (event.target.closest?.("button")) return;
+    if (event.key === "+" || event.key === "=") {
+      event.preventDefault();
+      zoomAtCenter(1.2);
+    } else if (event.key === "-") {
+      event.preventDefault();
+      zoomAtCenter(1 / 1.2);
+    } else if (event.key === "0") {
+      event.preventDefault();
+      fitView();
+    } else if (event.key === "Escape") {
+      selectNode(null);
+    } else if (event.key.startsWith("Arrow")) {
+      event.preventDefault();
+      const step = event.shiftKey ? 48 : 24;
+      if (event.key === "ArrowLeft") state.panX += step;
+      if (event.key === "ArrowRight") state.panX -= step;
+      if (event.key === "ArrowUp") state.panY += step;
+      if (event.key === "ArrowDown") state.panY -= step;
+      applyTransform();
+    }
+  }, { signal: events.signal });
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    events.abort();
+    modalEvents?.abort();
+    modalEvents = null;
+    modal?.remove();
+    modal = null;
+    stage.remove();
+  }
+
+  options.signal?.addEventListener("abort", dispose, { once: true });
+  updateData(initialNodes, initialEdges, options);
+  applyTransform();
+
+  return {
+    state,
+    attach(nextMount) {
+      mount = nextMount;
+      if (state.expanded) {
+        mount.replaceChildren(make("div", { className: "dash-network-expanded-placeholder", text: labels.expandedPlaceholder || "" }));
+        if (!modal?.isConnected && options.overlayHost) {
+          state.expanded = false;
+          openModal();
+        }
+      } else {
+        mount.replaceChildren(stage);
+      }
+    },
+    update: updateData,
+    dispose,
+  };
 }
 
 function heatmapChart(heatmap) {
@@ -468,6 +1139,142 @@ function channelLabel(value) {
   return labels[value] || value || "未记录";
 }
 
+function sourceBreakdown(items, otherLabel, limit = 4) {
+  const rows = (items || [])
+    .filter((item) => Number(item.count || 0) > 0)
+    .map((item) => ({ name: item.name || otherLabel, count: Number(item.count) }))
+    .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name));
+  if (rows.length <= limit) return rows;
+  const others = rows.slice(limit).reduce((sum, item) => sum + item.count, 0);
+  return [...rows.slice(0, limit), { name: otherLabel, count: others, other: true }];
+}
+
+function sourceDonutChart(items, l, formatter = Intl.NumberFormat()) {
+  const rows = sourceBreakdown(items, l("其他", "Other"));
+  if (!rows.length) return emptyChart(l("暂无元数据来源", "No metadata sources"));
+  const total = rows.reduce((sum, item) => sum + item.count, 0);
+  const radius = 48;
+  const circumference = 2 * Math.PI * radius;
+  const chart = svg("svg", {
+    viewBox: "0 0 132 132",
+    class: "dash-source-donut",
+    role: "img",
+    "aria-label": l("元数据来源构成", "Metadata source distribution"),
+  });
+  chart.append(svg("circle", {
+    cx: 66,
+    cy: 66,
+    r: radius,
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": 18,
+    class: "dash-source-track",
+  }));
+  let offset = 0;
+  rows.forEach((row, index) => {
+    const fraction = row.count / total;
+    const color = row.other ? "#94a3b8" : PALETTE[index % PALETTE.length];
+    row.color = color;
+    const segment = svg("circle", {
+      cx: 66,
+      cy: 66,
+      r: radius,
+      fill: "none",
+      stroke: color,
+      "stroke-width": 18,
+      "stroke-dasharray": Math.max(0, fraction * circumference - (rows.length > 1 ? 1.4 : 0)) + " " + circumference,
+      "stroke-dashoffset": -offset,
+      transform: "rotate(-90 66 66)",
+      class: "dash-source-segment",
+      style: "--segment-delay: " + (index * 55) + "ms",
+    });
+    segment.append(svg("title", {}, row.name + " · " + row.count + " 篇 · " + Math.round(fraction * 100) + "%"));
+    chart.append(segment);
+    offset += fraction * circumference;
+  });
+  chart.append(
+    svg("text", { x: 66, y: 65, "text-anchor": "middle", class: "dash-source-total" }, formatter.format(total)),
+    svg("text", { x: 66, y: 80, "text-anchor": "middle", class: "dash-source-caption" }, l("论文", "PAPERS")),
+  );
+  const legend = make("div", { className: "dash-source-legend" });
+  for (const row of rows) {
+    const exactShare = (row.count / total) * 100;
+    const shareLabel = exactShare > 0 && exactShare < 1 ? "<1%" : Math.round(exactShare) + "%";
+    legend.append(make("div", {
+      className: "dash-source-row",
+      attrs: { title: row.name + " · " + row.count + " 篇 · " + shareLabel },
+    }, [
+      make("span", { className: "dash-dot", style: { "--dot": row.color } }),
+      make("span", { className: "dash-source-name", text: shortText(row.name, 20) }),
+      make("strong", { text: formatter.format(row.count) }),
+      make("small", { text: shareLabel }),
+    ]));
+  }
+  return make("div", { className: "dash-source-layout" }, [chart, legend]);
+}
+
+function channelOverview(items, l, formatter = Intl.NumberFormat()) {
+  const rows = (items || [])
+    .filter((item) => Number(item.count || 0) > 0)
+    .map((item) => ({ name: channelLabel(item.name), count: Number(item.count) }))
+    .sort((left, right) => right.count - left.count);
+  if (!rows.length) return make("p", { className: "dash-provenance-empty", text: l("暂无入库渠道记录", "No acquisition records") });
+  if (rows.length === 1) {
+    return make("div", { className: "dash-channel-primary" }, [
+      make("div", {}, [
+        make("span", { text: l("主要渠道", "Primary channel") }),
+        make("strong", { text: rows[0].name }),
+      ]),
+      make("div", { className: "dash-channel-count" }, [
+        make("b", { text: formatter.format(rows[0].count) }),
+        make("small", { text: l("篇", "papers") }),
+      ]),
+    ]);
+  }
+  const max = Math.max(...rows.map((row) => row.count), 1);
+  const list = make("div", { className: "dash-channel-list" });
+  rows.slice(0, 4).forEach((row, index) => {
+    list.append(make("div", { className: "dash-channel-row", attrs: { title: row.name + " · " + row.count + " 篇" } }, [
+      make("span", { text: row.name }),
+      make("i", {}, [make("b", { style: { width: Math.max(5, (row.count / max) * 100) + "%", "--bar": PALETTE[index % PALETTE.length] } })]),
+      make("strong", { text: formatter.format(row.count) }),
+    ]));
+  });
+  return list;
+}
+
+function queryContributionBars(items, l, formatter = Intl.NumberFormat()) {
+  const rows = (items || []).filter((item) => Number(item.count || 0) > 0).slice(0, 4);
+  if (!rows.length) {
+    return make("p", {
+      className: "dash-provenance-empty",
+      text: l("当前范围暂无查询来源记录", "No query provenance recorded for this scope"),
+    });
+  }
+  const max = Math.max(...rows.map((row) => Number(row.count || 0)), 1);
+  const list = make("div", { className: "dash-query-bars" });
+  rows.forEach((row, index) => {
+    const count = Number(row.count || 0);
+    const query = row.query || row.name || l("未记录查询", "Unrecorded query");
+    list.append(make("div", { className: "dash-query-item", attrs: { title: query + " · " + count + " 篇" } }, [
+      make("div", { className: "dash-query-line" }, [
+        make("span", { text: shortText(query, 38) }),
+        make("strong", { text: formatter.format(count) }),
+      ]),
+      make("div", { className: "dash-query-track" }, [
+        make("i", {
+          style: {
+            width: Math.max(5, (count / max) * 100) + "%",
+            "--bar": PALETTE[(index + 2) % PALETTE.length],
+            "--query-delay": (index * 55) + "ms",
+          },
+        }),
+      ]),
+    ]));
+  });
+  return list;
+}
+
 export function createAnalyticsDashboard(options) {
   const { icon, l, numberFormat, callBackend, signal } = options;
   const root = make("div", { className: "dash-root" });
@@ -480,7 +1287,31 @@ export function createAnalyticsDashboard(options) {
   let loading = false;
   let requestId = 0;
   let pollTimer = null;
+  const networkControllers = new Map();
   const POLL_MS = 8000;
+  const networkLabels = {
+    toolbar: l("图谱操作", "Graph controls"),
+    zoomIn: l("放大", "Zoom in"),
+    zoomOut: l("缩小", "Zoom out"),
+    fit: l("适应", "Fit"),
+    reset: l("重置", "Reset"),
+    expand: l("放大查看", "Expand"),
+    collapse: l("返回卡片", "Back to card"),
+    close: l("关闭", "Close"),
+    relations: l("关联对象", "Connections"),
+    expandedHint: l("滚轮缩放 · 拖动画布平移 · 拖动节点调整布局", "Scroll to zoom · drag canvas to pan · drag nodes to reposition"),
+    expandedPlaceholder: l("图谱正在放大查看", "Graph is open in expanded view"),
+  };
+
+  function disposeNetworkControllers() {
+    for (const controller of networkControllers.values()) controller.dispose();
+    networkControllers.clear();
+  }
+
+  function networkOverlayHost() {
+    const rootNode = root.getRootNode();
+    return rootNode instanceof ShadowRoot ? rootNode : document.body;
+  }
 
   const titleSubtitle = make("p", { text: l("从个人文献库中实时汇聚主题、影响力、合作网络与研究热点。", "A live view of topics, impact, collaboration and emerging terms in your library.") });
   const titleBlock = make("div", { className: "dash-command-title" }, [
@@ -595,19 +1426,77 @@ export function createAnalyticsDashboard(options) {
     nodes.push(card(l("主题 × 年份热力图", "Topic–year heatmap"), l("颜色越深代表该年论文越多", "Darker cells hold more papers"), heatmapChart(dataValue.heatmap || {}), 5, "chart"));
     nodes.push(card(l("引用与发表年份", "Citation landscape"), l("气泡越大代表引用越高", "Bubble size reflects citations"), scatterChart(dataValue.citationScatter || []), 7, "graph"));
     nodes.push(card(l("高影响力论文", "Most cited papers"), l("当前筛选范围内引用排行", "Citation leaders in this view"), paperList(dataValue.topPapers || [], { empty: "暂无高引论文" }, numberFormat), 5, "book"));
-    nodes.push(card(l("关键词共现网络", "Keyword co-occurrence"), l("节点大小代表热度，连线代表共同出现", "Node size is frequency · links are co-occurrence"), networkChart(keywordNodes, dataValue.keywordNetwork?.edges || [], { title: "keyword co-occurrence", describe: (node) => node.count + " 篇" }), 6, "graph"));
-    nodes.push(card(l("作者合作网络", "Collaboration network"), l("只展示当前文献库中的头部作者", "Top contributing authors in your library"), networkChart(authorNodes, dataValue.coauthorNetwork?.edges || [], { title: "co-author network", colorFor: (_, index) => PALETTE[index % PALETTE.length], describe: (node) => node.weight + " 篇合作" }), 6, "graph"));
+    const networkStatePrefix = [dataValue.scope, filters.topic_id ?? "all", filters.from_year ?? "all"];
+    nodes.push(card(l("关键词共现网络", "Keyword co-occurrence"), l("节点大小代表热度，连线代表共同出现", "Node size is frequency · links are co-occurrence"), networkChart(keywordNodes, dataValue.keywordNetwork?.edges || [], {
+      title: l("关键词共现网络", "Keyword co-occurrence"),
+      displayTitle: l("关键词共现网络", "Keyword co-occurrence"),
+      subtitle: l("滚轮缩放，拖动画布平移，拖动节点调整布局", "Scroll to zoom, drag canvas to pan and drag nodes to reposition"),
+      typeLabel: l("关键词", "Keyword"),
+      describe: (node) => node.count + l(" 篇", " papers"),
+      tooltip: (node) => `${node.label} · ${l(`覆盖 ${node.count} 篇 · 热度 ${node.score}`, `${node.count} papers · heat ${node.score}`)}`,
+      detailRows: (node, relations) => [
+        [l("覆盖论文", "Papers"), `${numberFormat.format(node.count || node.weight || 0)} ${l("篇", "papers")}`],
+        [l("研究热度", "Heat"), node.score ?? "—"],
+        [l("主要主题", "Primary topic"), node.topic || "—"],
+        [l("直接关联", "Direct links"), `${relations.length} ${l("个", "terms")}`],
+      ],
+      relationLabel: l("相关关键词", "Related terms"),
+      relationValue: (weight) => l(`${weight} 次共现`, `${weight} co-occurrences`),
+      stateStore: networkControllers,
+      stateKey: [...networkStatePrefix, "keywords"].join(":"),
+      overlayHost: networkOverlayHost(),
+      labels: networkLabels,
+      signal,
+    }), 6, "graph"));
+    nodes.push(card(l("作者合作网络", "Collaboration network"), l("只展示当前文献库中的头部作者", "Top contributing authors in your library"), networkChart(authorNodes, dataValue.coauthorNetwork?.edges || [], {
+      title: l("作者合作网络", "Collaboration network"),
+      displayTitle: l("作者合作网络", "Collaboration network"),
+      subtitle: l("滚轮缩放，拖动画布平移，拖动节点调整布局", "Scroll to zoom, drag canvas to pan and drag nodes to reposition"),
+      typeLabel: l("作者", "Author"),
+      colorFor: (_, index) => PALETTE[index % PALETTE.length],
+      describe: (node) => `${node.weight} ${l("篇合作", "papers")}`,
+      tooltip: (node) => `${node.label} · ${node.weight} ${l("篇", "papers")} · ${numberFormat.format(node.citations || 0)} ${l("次引用", "citations")}`,
+      detailRows: (node, relations) => [
+        [l("参与论文", "Papers"), `${node.weight} ${l("篇", "papers")}`],
+        [l("累计引用", "Citations"), numberFormat.format(node.citations || 0)],
+        [l("合作者", "Collaborators"), `${relations.length} ${l("位", "authors")}`],
+      ],
+      relationLabel: l("主要合作者", "Top collaborators"),
+      relationValue: (weight) => l(`${weight} 篇合作`, `${weight} co-authored`),
+      stateStore: networkControllers,
+      stateKey: [...networkStatePrefix, "authors"].join(":"),
+      overlayHost: networkOverlayHost(),
+      labels: networkLabels,
+      alwaysLabelCount: 6,
+      signal,
+    }), 6, "graph"));
     nodes.push(card(l("核心作者", "Leading authors"), l("按参与论文数和引用贡献排序", "Ranked by papers and citation contribution"), rankedBarList(dataValue.authors || [], { valueKey: "papers", label: (item) => item.name, display: (item) => item.papers + " 篇 · " + numberFormat.format(item.citations) + " 引", empty: "暂无作者信息" }), 4, "graph"));
     nodes.push(card(l("主要期刊与会议", "Venues"), l("文献最集中的发表载体", "Where your papers are published"), rankedBarList(dataValue.venues || [], { valueKey: "count", label: (item) => item.name, display: (item) => item.count + " 篇", color: "#f59e0b", empty: "暂无论文载体信息" }), 4, "file"));
-    const provenance = make("div", { className: "dash-provenance" });
-    const mini = (title, rows, color) => {
-      const wrap = make("div", { className: "dash-mini-group" }, [make("strong", { text: title })]);
-      for (const row of rows.slice(0, 4)) wrap.append(make("div", { className: "dash-mini-row" }, [make("span", { text: channelLabel(row.name), attrs: { title: row.name } }), make("i", {}, [make("b", { style: { width: Math.min(100, row.count * 12) + "%", "--bar": color } })]), make("em", { text: String(row.count) })]));
-      if (!rows.length) wrap.append(make("small", { text: l("暂无记录", "No records") }));
-      return wrap;
-    };
-    provenance.append(mini(l("元数据来源", "Metadata source"), dataValue.sources || [], "#06b6d4"), mini(l("入库渠道", "Acquisition"), dataValue.channels || [], "#10b981"), mini(l("查询主题贡献", "Query contribution"), (dataValue.queryContributions || []).map((item) => ({ name: item.query, count: item.count })), "#8b5cf6"));
-    nodes.push(card(l("数据来源与渠道", "Provenance"), l("元数据、入库方式与查询贡献", "Sources, channels and queries"), provenance, 4, "empty"));
+    const provenanceSection = (title, content, tone) => make("section", { className: "dash-provenance-panel is-" + tone }, [
+      make("header", { className: "dash-provenance-title" }, [
+        make("span", { className: "dash-provenance-mark" }),
+        make("strong", { text: title }),
+      ]),
+      content,
+    ]);
+    const provenance = make("div", { className: "dash-provenance" }, [
+      provenanceSection(
+        l("元数据来源", "Metadata source"),
+        sourceDonutChart(dataValue.sources || [], l, numberFormat),
+        "source",
+      ),
+      provenanceSection(
+        l("主要入库渠道", "Primary acquisition"),
+        channelOverview(dataValue.channels || [], l, numberFormat),
+        "channel",
+      ),
+      provenanceSection(
+        l("查询主题贡献", "Query contribution"),
+        queryContributionBars(dataValue.queryContributions || [], l, numberFormat),
+        "query",
+      ),
+    ]);
+    nodes.push(card(l("数据来源与渠道", "Provenance"), l("来源构成、主要渠道与高频查询", "Source mix, acquisition channel and leading queries"), provenance, 4, "empty"));
     nodes.push(card(l("最近入库论文", "Recently acquired"), l("按加入文献库的时间排序", "Newest additions to your library"), paperList(dataValue.recentPapers || [], { recent: true, empty: "尚未记录入库时间" }, numberFormat), 7, "book"));
     nodes.push(card(l("数据质量诊断", "Data quality"), l("各字段可见比例与缺项提示", "Field availability across this library"), qualityPanel(dataValue.quality || []), 5, "file"));
     clear(content, ...nodes);
@@ -705,6 +1594,7 @@ export function createAnalyticsDashboard(options) {
     liveDot.classList.remove("syncing");
     updatedText.textContent = l("切换文献范围…", "Switching literature scope…");
     notice.hidden = true;
+    disposeNetworkControllers();
     clear(content);
     return active ? load(true) : Promise.resolve();
   }
@@ -716,8 +1606,13 @@ export function createAnalyticsDashboard(options) {
     toggle.setAttribute("aria-pressed", autoRefresh ? "true" : "false");
     startTimer();
   }, { signal });
-  topicFilter.addEventListener("change", () => { filters.topic_id = topicFilter.value === "" ? null : Number(topicFilter.value); void load(true); }, { signal });
+  topicFilter.addEventListener("change", () => {
+    disposeNetworkControllers();
+    filters.topic_id = topicFilter.value === "" ? null : Number(topicFilter.value);
+    void load(true);
+  }, { signal });
   rangeFilter.addEventListener("change", () => {
+    disposeNetworkControllers();
     const years = Number(rangeFilter.value);
     filters.from_year = Number.isFinite(years) && years > 0 ? new Date().getFullYear() - years + 1 : null;
     void load(true);
