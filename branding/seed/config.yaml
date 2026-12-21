@@ -13,7 +13,16 @@ models:
     max_retries: 2
     max_tokens: 8192
     supports_vision: false
-    supports_thinking: false
+    supports_thinking: true
+    supports_reasoning_effort: true
+    when_thinking_enabled:
+      extra_body:
+        thinking:
+          type: enabled
+    when_thinking_disabled:
+      extra_body:
+        thinking:
+          type: disabled
 
   - name: deepseek-v4-pro
     display_name: DeepSeek V4 Pro
@@ -25,7 +34,16 @@ models:
     max_retries: 2
     max_tokens: 8192
     supports_vision: false
-    supports_thinking: false
+    supports_thinking: true
+    supports_reasoning_effort: true
+    when_thinking_enabled:
+      extra_body:
+        thinking:
+          type: enabled
+    when_thinking_disabled:
+      extra_body:
+        thinking:
+          type: disabled
 
 scheduler:
   enabled: true
