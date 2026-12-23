@@ -1,5 +1,36 @@
 name: litflow
 
+x-rag-env: &rag-env
+  RAG_ENABLED: ${RAG_ENABLED:-true}
+  RAG_PARSER: ${RAG_PARSER:-docling}
+  RAG_VECTOR_ONLY: ${RAG_VECTOR_ONLY:-true}
+  RAG_GRAPH_EXTRACTION_ENABLED: ${RAG_GRAPH_EXTRACTION_ENABLED:-false}
+  RAG_STORAGE_DIR: /app/rag_storage
+  RAG_EMBEDDING_PROVIDER: ${RAG_EMBEDDING_PROVIDER:-dashscope}
+  RAG_EMBEDDING_BASE_URL: ${RAG_EMBEDDING_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+  RAG_EMBEDDING_API_KEY: ${RAG_EMBEDDING_API_KEY:-}
+  RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-text-embedding-v4}
+  RAG_EMBEDDING_DIM: ${RAG_EMBEDDING_DIM:-1024}
+  RAG_EMBEDDING_TIMEOUT_SECONDS: ${RAG_EMBEDDING_TIMEOUT_SECONDS:-60}
+  RAG_RERANK_ENABLED: ${RAG_RERANK_ENABLED:-true}
+  RAG_RERANK_PROVIDER: ${RAG_RERANK_PROVIDER:-siliconflow}
+  RAG_RERANK_BASE_URL: ${RAG_RERANK_BASE_URL:-https://api.siliconflow.cn/v1}
+  RAG_RERANK_API_KEY: ${RAG_RERANK_API_KEY:-}
+  RAG_RERANK_MODEL: ${RAG_RERANK_MODEL:-BAAI/bge-reranker-v2-m3}
+  RAG_RERANK_TIMEOUT_SECONDS: ${RAG_RERANK_TIMEOUT_SECONDS:-30}
+  RAG_CHUNK_TOKENS: ${RAG_CHUNK_TOKENS:-800}
+  RAG_CHUNK_OVERLAP: ${RAG_CHUNK_OVERLAP:-100}
+  RAG_TOP_K: ${RAG_TOP_K:-20}
+  RAG_TOP_N: ${RAG_TOP_N:-6}
+  RAG_MAX_FILE_MB: ${RAG_MAX_FILE_MB:-80}
+  RAG_MAX_PAGES: ${RAG_MAX_PAGES:-300}
+  RAG_PARSE_TIMEOUT_SECONDS: ${RAG_PARSE_TIMEOUT_SECONDS:-180}
+  RAG_DOWNLOAD_TIMEOUT_SECONDS: ${RAG_DOWNLOAD_TIMEOUT_SECONDS:-30}
+  RAG_JOB_POLL_SECONDS: ${RAG_JOB_POLL_SECONDS:-3}
+  RAG_JOB_MAX_ATTEMPTS: ${RAG_JOB_MAX_ATTEMPTS:-8}
+  RAG_JOB_RETRY_BASE_SECONDS: ${RAG_JOB_RETRY_BASE_SECONDS:-15}
+  RAG_ALLOW_PRIVATE_HOSTS: ${RAG_ALLOW_PRIVATE_HOSTS:-false}
+
 services:
   neo4j:
     image: neo4j:5.26-community
@@ -30,7 +61,7 @@ services:
       - litflow
 
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     container_name: litflow-postgres
     restart: unless-stopped
     ports:
@@ -59,14 +90,15 @@ services:
     ports:
       - "127.0.0.1:8090:8090"
     environment:
+      <<: *rag-env
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       HTTP_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
       HTTPS_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
       ALL_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
       http_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
       https_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
-      NO_PROXY: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis
-      no_proxy: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis
+      NO_PROXY: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis,host.docker.internal
+      no_proxy: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis,host.docker.internal
       LITERATURE_ROOT: /app
       LITERATURE_DATA_DIR: /app/data
       NEO4J_URI: bolt://neo4j:7687
@@ -100,6 +132,7 @@ services:
       - ./llm_config.properties:/app/config/llm_config.properties:ro
       - ./output:/app/output
       - cache:/app/cache
+      - rag_storage:/app/rag_storage
     depends_on:
       neo4j:
         condition: service_healthy
@@ -127,14 +160,15 @@ services:
     restart: unless-stopped
     command: ["python", "-m", "app.worker"]
     environment:
+      <<: *rag-env
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       HTTP_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
       HTTPS_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
       ALL_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
       http_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
       https_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
-      NO_PROXY: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis
-      no_proxy: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis
+      NO_PROXY: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis,host.docker.internal
+      no_proxy: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis,host.docker.internal
       LITERATURE_ROOT: /app
       LITERATURE_DATA_DIR: /app/data
       NEO4J_URI: bolt://neo4j:7687
@@ -183,6 +217,39 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    networks:
+      - litflow
+
+  litflow-rag-worker:
+    build:
+      context: ./literature-service
+      dockerfile: Dockerfile.rag
+    container_name: litflow-rag-worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.rag_worker"]
+    environment:
+      <<: *rag-env
+      HTTP_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      HTTPS_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      ALL_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      http_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
+      https_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
+      NO_PROXY: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis,host.docker.internal
+      no_proxy: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis,host.docker.internal
+      LITERATURE_ROOT: /app
+      LITERATURE_DATA_DIR: /app/data
+      DATABASE_URL: postgresql://litflow:${POSTGRES_PASSWORD:-litflow_dev_password}@postgres:5432/litflow
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
+      HF_TOKEN: ${HF_TOKEN:-}
+      HF_HOME: /app/rag_storage/huggingface
+      HF_HUB_DISABLE_XET: "1"
+      HF_HUB_DOWNLOAD_TIMEOUT: "120"
+      LOG_LEVEL: INFO
+    volumes:
+      - rag_storage:/app/rag_storage
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
       - litflow
 
@@ -277,3 +344,4 @@ volumes:
   redis_data:
   gateway_data:
   gateway_skills:
+  rag_storage:

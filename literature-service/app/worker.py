@@ -21,6 +21,7 @@ from .ingestion.pipeline import (
     rebuild_derivatives,
 )
 from .processing.exports import export_all
+from .rag.repository import RagRepository
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -46,6 +47,8 @@ def execute_run(
     settings: Settings,
     repository: LiteratureRepository,
     run: dict[str, Any],
+    *,
+    rag_repository: RagRepository | None = None,
 ) -> None:
     run_id = str(run["id"])
     kind = str(run.get("kind") or "ingest")
@@ -120,7 +123,11 @@ def execute_run(
             params = run.get("params") or {}
             sources = run.get("sources") or params.get("sources") or None
             queries = run.get("queries") or params.get("queries") or None
-            pipeline = IngestionPipeline(settings, repository=repository)
+            pipeline = IngestionPipeline(
+                settings,
+                repository=repository,
+                rag_repository=rag_repository,
+            )
             result = pipeline.run(
                 sources=list(sources) if sources else None,
                 queries=list(queries) if queries else None,
@@ -182,6 +189,12 @@ def main() -> int:
         logger.error("PostgreSQL unavailable: %s", repository.last_error)
         return 1
     seed_database_if_needed(settings, repository)
+    rag_repository = RagRepository(
+        settings.database_url,
+        embedding_dim=settings.rag_embedding_dim,
+    )
+    if settings.rag_enabled and repository.available:
+        rag_repository.ensure_schema()
     requeued = repository.requeue_stale_runs()
     if requeued:
         logger.warning("Requeued %s interrupted job(s)", requeued)
@@ -230,7 +243,12 @@ def main() -> int:
                 logger.warning("Failed to poll queued jobs: %s", exc)
                 run = None
             if run is not None:
-                execute_run(settings, repository, run)
+                execute_run(
+                    settings,
+                    repository,
+                    run,
+                    rag_repository=rag_repository,
+                )
                 continue
             time.sleep(poll_seconds)
     finally:

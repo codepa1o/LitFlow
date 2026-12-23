@@ -37,6 +37,8 @@ data/evolution/*
 !data/evolution/topic_evolution.csv
 data/graph/
 data/raw/
+data/eval/LitFlow_RAG_Acceptance_3pages.pdf
+data/eval/rag_acceptance_report.json
 
 ### 导出与运行产物 ###
 /output/

@@ -337,6 +337,7 @@ export function mountLiteratureWorkbench(root, context) {
     { id: "search", icon: "search", zh: "文献检索", en: "Search" },
     { id: "evolution", icon: "chart", zh: "主题演化", en: "Topic evolution" },
     { id: "graph", icon: "graph", zh: "知识图谱", en: "Knowledge graph" },
+    { id: "rag", icon: "sparkles", zh: "智能问答", en: "RAG Q&A" },
     { id: "survey", icon: "file", zh: "综述工作台", en: "Survey studio" },
   ];
   const tabButtons = new Map();
@@ -414,6 +415,14 @@ export function mountLiteratureWorkbench(root, context) {
   let currentSurvey = null;
   let historyData = null;
   let historyLoading = false;
+  let ragLoading = false;
+  let ragGeneration = 0;
+  let ragStatusData = null;
+  let ragStatusLoading = false;
+  let ragStatusRefreshPending = false;
+  let ragPollTimer = null;
+  let ragTaskTracker = false;
+  let ragTaskProgressKey = "";
   let disabledSeries = new Set();
 
   const offline = (error) => {
@@ -469,6 +478,20 @@ export function mountLiteratureWorkbench(root, context) {
     surveySubmit.disabled = false;
     surveySubmit.lastElementChild.textContent = l("生成综述草稿", "Generate survey draft");
     surveySubmit.firstElementChild.classList.remove("spin");
+    clearRagPolling();
+    ragGeneration += 1;
+    ragLoading = false;
+    ragStatusData = null;
+    ragStatusRefreshPending = false;
+    ragTaskTracker = false;
+    ragTaskProgressKey = "";
+    ragTaskProgress.hidden = true;
+    ragTaskProgress.replaceChildren();
+    ragResult.hidden = true;
+    ragResult.replaceChildren();
+    ragSubmit.disabled = false;
+    ragSubmit.lastElementChild.textContent = l("检索并回答", "Answer question");
+    ragSubmit.firstElementChild.classList.remove("spin");
     searchMeta.textContent = "";
     searchResults.replaceChildren();
     graphCanvas.replaceChildren();
@@ -480,6 +503,7 @@ export function mountLiteratureWorkbench(root, context) {
     if (activeTab === "search" && searchInput.value.trim()) tasks.push(runSearch());
     if (activeTab === "evolution") tasks.push(loadEvolution());
     if (activeTab === "graph") tasks.push(runGraph());
+    if (activeTab === "rag") tasks.push(loadRagStatus(true));
     await Promise.allSettled(tasks);
     if (!active() || generation !== scopeGeneration) return;
   }
@@ -579,6 +603,7 @@ export function mountLiteratureWorkbench(root, context) {
 
   async function selectTab(id) {
     activeTab = id;
+    if (id !== "rag") clearRagPolling();
     healthDetails.open = false;
     for (const [tabId, button] of tabButtons) {
       const selected = tabId === id;
@@ -590,6 +615,7 @@ export function mountLiteratureWorkbench(root, context) {
     if (id === "overview") await analyticsView.load();
     if (id === "evolution" && !evolution) await loadEvolution();
     if (id === "graph" && !graphData && !graphLoading) await runGraph();
+    if (id === "rag") await loadRagStatus(true, true);
     if (id === "survey") await loadHistory();
   }
 
@@ -1534,6 +1560,513 @@ export function mountLiteratureWorkbench(root, context) {
   }
 
   // ---------------------------------------------------------------------------
+  // RAG Q&A
+  // ---------------------------------------------------------------------------
+  const ragPanel = panelMap.get("rag");
+  const ragHead = make("div", { className: "section-head" }, [
+    make("div", {}, [
+      make("h3", { text: l("智能问答（全文证据）", "Evidence-grounded RAG Q&A") }),
+      make("p", {
+        text: l(
+          "从当前文献库的全文与摘要切片中检索证据，再调用大模型回答；每个结论都附带论文、页码、章节和原文片段。",
+          "Retrieve passage evidence from full texts and abstracts in the current library, then answer with traceable paper, page, section and quote citations.",
+        ),
+      }),
+    ]),
+  ]);
+  const ragStatusRow = make("div", { className: "rag-status" });
+  const ragTaskProgress = make("div", {
+    className: "banner rag-task-progress",
+    attrs: { role: "status", "aria-live": "polite", hidden: true },
+  });
+  const ragFormCard = make("div", { className: "surface-card" });
+  const ragForm = make("form", { className: "rag-form" });
+  const ragQueryField = make("label", { className: "field span-2" }, [
+    make("span", { text: l("研究问题", "Research question") }),
+    make("textarea", {
+      className: "lit-textarea",
+      attrs: {
+        name: "query",
+        rows: "4",
+        maxlength: "1000",
+        required: true,
+        placeholder: l(
+          "例如：这些论文在方法、数据集和局限性上有哪些主要差异？",
+          "e.g. What are the main differences in methods, datasets and limitations?",
+        ),
+      },
+    }),
+  ]);
+  const ragLimitField = make("label", { className: "field" }, [
+    make("span", { text: l("证据片段数", "Evidence passages") }),
+    make("select", { className: "lit-select", attrs: { name: "limit" } }, [
+      make("option", { text: "4", attrs: { value: "4" } }),
+      make("option", { text: "6", attrs: { value: "6" } }),
+      make("option", { text: "8", attrs: { value: "8" } }),
+      make("option", { text: "12", attrs: { value: "12" } }),
+    ]),
+  ]);
+  ragLimitField.querySelector("select").value = "6";
+  const ragRerankInput = make("input", {
+    attrs: { type: "checkbox", name: "rerank" },
+  });
+  ragRerankInput.checked = true;
+  const ragRerankField = make("label", { className: "rag-checkbox" }, [
+    ragRerankInput,
+    make("span", { text: l("启用 reranker 重排", "Use reranker") }),
+  ]);
+  const ragActions = make("div", { className: "form-actions span-2" });
+  const ragSubmit = make("button", {
+    className: "lit-button primary",
+    attrs: { type: "submit" },
+  });
+  ragSubmit.append(icon("sparkles", 16), make("span", { text: l("检索并回答", "Answer question") }));
+  const ragIndexButton = make("button", {
+    className: "lit-button",
+    attrs: { type: "button" },
+  });
+  ragIndexButton.append(icon("refresh", 15), make("span", { text: l("索引当前文献库", "Index this library") }));
+  const ragUploadButton = make("button", {
+    className: "lit-button",
+    attrs: { type: "button" },
+  });
+  ragUploadButton.append(icon("file", 15), make("span", { text: l("上传 PDF 并索引", "Upload PDF") }));
+  const ragFileInput = make("input", {
+    attrs: { type: "file", accept: ".pdf,.txt,.md", hidden: true },
+  });
+  ragActions.append(ragSubmit, ragIndexButton, ragUploadButton, ragFileInput);
+  ragForm.append(ragStatusRow, ragTaskProgress, ragQueryField, ragLimitField, ragRerankField, ragActions);
+  ragFormCard.append(ragForm);
+  const ragResult = make("div", {
+    className: "rag-result survey-result",
+    attrs: { hidden: true },
+  });
+  ragPanel.append(ragHead, ragFormCard, ragResult);
+
+  function renderRagStatus(data) {
+    ragStatusData = data;
+    ragStatusRow.replaceChildren();
+    const ready = Boolean(data.enabled && data.available);
+    const counts = data.summary?.counts || {};
+    const jobs = data.jobs?.counts || {};
+    const progress = data.jobs?.progress || {};
+    const total = Number(data.accessiblePapers ?? data.summary?.totalPapers ?? 0);
+    const taskTotal = Number(progress.total || 0);
+    const taskCompleted = Number(progress.completed || 0);
+    const taskSucceeded = Number(progress.succeeded || 0);
+    const taskFailed = Number(progress.failed || 0);
+    const taskRunning = Number(progress.running || 0);
+    const taskQueued = Number(progress.queued || 0);
+    const taskRetryWait = Number(progress.retryWait || 0);
+    const taskNotStarted = Number(progress.notStarted || 0);
+    const taskActive = Number(progress.active || 0);
+    ragStatusRow.append(
+      make("span", {
+        className: `status-chip ${ready ? "good" : "muted"}`,
+        text: ready
+          ? l("全文 RAG 已就绪", "Full-text RAG ready")
+          : data.enabled
+            ? l("RAG 存储暂不可用", "RAG storage unavailable")
+            : l("RAG 尚未启用", "RAG disabled"),
+      }),
+      make("span", {
+        className: "mini-badge",
+        text: l(`已索引 ${counts.indexed || 0}/${total}`, `Indexed ${counts.indexed || 0}/${total}`),
+      }),
+    );
+    if (taskTotal > 0) {
+      ragStatusRow.append(
+        make("span", {
+          className: "mini-badge",
+          text: l(`已完成 ${taskCompleted}/${taskTotal}`, `Completed ${taskCompleted}/${taskTotal}`),
+        }),
+      );
+      if (taskSucceeded > 0) {
+        ragStatusRow.append(make("span", { className: "mini-badge", text: l(`成功 ${taskSucceeded}`, `Succeeded ${taskSucceeded}`) }));
+      }
+      if (taskFailed > 0) {
+        ragStatusRow.append(make("span", { className: "pill warn", text: l(`失败 ${taskFailed}`, `Failed ${taskFailed}`) }));
+      }
+      if (taskRunning > 0) {
+        ragStatusRow.append(make("span", { className: "mini-badge", text: l(`处理中 ${taskRunning}`, `Running ${taskRunning}`) }));
+      }
+      if (taskQueued > 0) {
+        ragStatusRow.append(make("span", { className: "mini-badge", text: l(`排队 ${taskQueued}`, `Queued ${taskQueued}`) }));
+      }
+      if (taskRetryWait > 0) {
+        ragStatusRow.append(make("span", { className: "pill warn", text: l(`等待重试 ${taskRetryWait}`, `Retrying ${taskRetryWait}`) }));
+      }
+      if (taskNotStarted > 0) {
+        ragStatusRow.append(make("span", { className: "mini-badge", text: l(`未开始 ${taskNotStarted}`, `Not started ${taskNotStarted}`) }));
+      }
+    } else {
+      const pendingCount = Number(counts.pending || 0) + Number(counts.downloading || 0) + Number(counts.parsing || 0) + Number(counts.indexing || 0);
+      if (pendingCount > 0) {
+        ragStatusRow.append(make("span", { className: "mini-badge", text: l(`处理中 ${pendingCount}`, `Processing ${pendingCount}`) }));
+      }
+      const activeJobs = Number(jobs.running || 0) + Number(jobs.queued || 0) + Number(jobs.retry_wait || 0);
+      if (activeJobs > 0) {
+        ragStatusRow.append(make("span", { className: "mini-badge", text: l(`任务队列 ${activeJobs}`, `Queued jobs ${activeJobs}`) }));
+      }
+    }
+    if (Number(counts.notIndexed || 0) > 0) {
+      ragStatusRow.append(make("span", { className: "mini-badge", text: l(`未索引 ${counts.notIndexed}`, `Not indexed ${counts.notIndexed}`) }));
+    }
+    if (taskTotal === 0 && Number(counts.failed || 0) > 0) {
+      ragStatusRow.append(make("span", { className: "pill warn", text: l(`失败 ${counts.failed}`, `Failed ${counts.failed}`) }));
+    }
+    const engineLabel = [
+      data.parser || "docling",
+      data.embeddingModel || "",
+      data.rerankEnabled ? "rerank" : "no-rerank",
+    ].filter(Boolean).join(" · ");
+    ragStatusRow.append(make("span", { className: "mini-badge", text: engineLabel }));
+    if (!ready && data.reason) {
+      ragStatusRow.append(make("span", { className: "history-meta", text: truncate(data.reason, 180) }));
+    }
+    if (ready && taskActive > 0) {
+      ragStatusRow.append(make("span", { className: "mini-badge", text: l("每 2 秒自动同步", "Auto-refreshing every 2s") }));
+    }
+    renderRagTaskProgress(progress);
+    scheduleRagPolling(progress);
+  }
+
+  function clearRagPolling() {
+    if (ragPollTimer !== null) {
+      window.clearTimeout(ragPollTimer);
+      ragPollTimer = null;
+    }
+  }
+
+  function scheduleRagPolling(progress, delay = 2000) {
+    clearRagPolling();
+    if (!active() || activeTab !== "rag" || Number(progress?.active || 0) <= 0) return;
+    ragPollTimer = window.setTimeout(() => {
+      ragPollTimer = null;
+      if (active() && activeTab === "rag") void loadRagStatus(true, true);
+    }, delay);
+  }
+
+  function renderRagTaskProgress(progress) {
+    const total = Number(progress?.total || 0);
+    const completed = Number(progress?.completed || 0);
+    const succeeded = Number(progress?.succeeded || 0);
+    const failed = Number(progress?.failed || 0);
+    const running = Number(progress?.running || 0);
+    const queued = Number(progress?.queued || 0);
+    const retryWait = Number(progress?.retryWait || 0);
+    const activeCount = Number(progress?.active || 0);
+    const notStarted = Number(progress?.notStarted || 0);
+    const shouldShow = total > 0 && (ragTaskTracker || activeCount > 0);
+    if (!shouldShow) {
+      if (ragTaskProgressKey) {
+        ragTaskProgressKey = "";
+        ragTaskProgress.hidden = true;
+        ragTaskProgress.replaceChildren();
+      }
+      return;
+    }
+    const key = [total, completed, succeeded, failed, running, queued, retryWait, activeCount, notStarted, ragTaskTracker].join(":");
+    if (key === ragTaskProgressKey) return;
+    ragTaskProgressKey = key;
+    const done = activeCount === 0;
+    const percent = total > 0 ? Math.max(0, Math.min(100, Math.round((completed / total) * 100))) : 0;
+    const parts = [l(`成功 ${succeeded}`, `Succeeded ${succeeded}`)];
+    if (failed > 0) parts.push(l(`失败 ${failed}`, `Failed ${failed}`));
+    if (running > 0) parts.push(l(`处理中 ${running}`, `Running ${running}`));
+    if (queued > 0) parts.push(l(`排队 ${queued}`, `Queued ${queued}`));
+    if (retryWait > 0) parts.push(l(`等待重试 ${retryWait}`, `Retry wait ${retryWait}`));
+    if (notStarted > 0) parts.push(l(`未开始 ${notStarted}`, `Not started ${notStarted}`));
+    const fill = make("span");
+    fill.style.width = `${percent}%`;
+    const copy = make("div", { className: "banner-copy" }, [
+      make("strong", {
+        text: done
+          ? l(`索引任务已完成 ${completed}/${total}`, `Indexing completed ${completed}/${total}`)
+          : l(`索引任务进行中：已完成 ${completed}/${total}`, `Indexing in progress: ${completed}/${total} completed`),
+      }),
+      make("span", { text: parts.join(" · ") }),
+      make("div", { className: "rag-progress-track" }, [fill]),
+    ]);
+    const progressIcon = icon(done ? "sparkles" : "refresh", 17);
+    if (!done) progressIcon.classList.add("spin");
+    ragTaskProgress.className = `banner rag-task-progress${failed > 0 ? " warn" : ""}`;
+    ragTaskProgress.hidden = false;
+    ragTaskProgress.replaceChildren(progressIcon, copy);
+    if (done) ragTaskTracker = false;
+  }
+
+  async function loadRagStatus(force = false, silent = false) {
+    if (ragStatusLoading) {
+      if (force) ragStatusRefreshPending = true;
+      return;
+    }
+    if (ragStatusData && !force) {
+      renderRagStatus(ragStatusData);
+      return;
+    }
+    const requestScope = activeScope;
+    ragStatusLoading = true;
+    clearRagPolling();
+    if (!silent) {
+      ragStatusRow.replaceChildren(
+        make("span", { className: "status-chip muted", text: l("正在读取索引状态…", "Loading index status…") }),
+      );
+    }
+    try {
+      const data = await callScopedBackend("rag_status");
+      if (!active() || requestScope !== activeScope) return;
+      renderRagStatus(data);
+    } catch (error) {
+      if (!active() || requestScope !== activeScope) return;
+      if (!silent) {
+        ragStatusRow.replaceChildren(
+          make("span", { className: "pill warn", text: truncate(error?.message || String(error), 180) }),
+        );
+      } else {
+        scheduleRagPolling(ragStatusData?.jobs?.progress, 5000);
+      }
+    } finally {
+      ragStatusLoading = false;
+      if (ragStatusRefreshPending && active()) {
+        ragStatusRefreshPending = false;
+        void loadRagStatus(true, true);
+      }
+    }
+  }
+
+  lifecycle.addEventListener("abort", clearRagPolling, { once: true });
+
+  function showRagMessage(message, tone = "") {
+    ragResult.hidden = false;
+    ragResult.replaceChildren(
+      make("div", { className: `banner ${tone}`.trim() }, [
+        icon(tone === "error" ? "warning" : "sparkles", 17),
+        make("div", { className: "banner-copy" }, [make("span", { text: message })]),
+      ]),
+    );
+  }
+
+  ragIndexButton.addEventListener(
+    "click",
+    async () => {
+      ragIndexButton.disabled = true;
+      ragIndexButton.lastElementChild.textContent = l("正在入队…", "Queueing…");
+      try {
+        const data = await callScopedBackend("rag_index", { reindex: false });
+        const queued = Number(data.queued || 0);
+        const existing = Number(data.existing || 0);
+        if (queued > 0 || existing > 0) {
+          ragTaskTracker = true;
+          ragTaskProgress.hidden = false;
+        } else {
+          showRagMessage(l("当前范围没有可索引的论文。", "No indexable papers in the current scope."));
+        }
+        await loadRagStatus(true, true);
+      } catch (error) {
+        showRagMessage(truncate(error?.message || String(error), 260), "error");
+      } finally {
+        if (active()) {
+          ragIndexButton.disabled = false;
+          ragIndexButton.lastElementChild.textContent = l("索引当前文献库", "Index this library");
+        }
+      }
+    },
+    { signal: lifecycle },
+  );
+
+  ragUploadButton.addEventListener("click", () => ragFileInput.click(), { signal: lifecycle });
+  ragFileInput.addEventListener(
+    "change",
+    async () => {
+      const file = ragFileInput.files?.[0];
+      ragFileInput.value = "";
+      if (!file) return;
+      ragUploadButton.disabled = true;
+      ragUploadButton.lastElementChild.textContent = l("正在上传…", "Uploading…");
+      showRagMessage(l("正在上传并创建索引任务…", "Uploading and queueing indexing…"));
+      try {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(reader.error || new Error("File read failed"));
+          reader.readAsDataURL(file);
+        });
+        const contentBase64 = dataUrl.includes(",") ? dataUrl.slice(dataUrl.indexOf(",") + 1) : dataUrl;
+        const title = file.name.replace(/\.[^.]+$/, "").trim() || file.name;
+        const data = await callScopedBackend("rag_upload", {
+          title,
+          filename: file.name,
+          content_base64: contentBase64,
+        });
+        showRagMessage(
+          l(
+            `已上传《${title}》并创建索引任务（${data.paperId}）。`,
+            `Uploaded “${title}” and queued indexing (${data.paperId}).`,
+          ),
+        );
+        ragTaskTracker = true;
+        await loadRagStatus(true, true);
+      } catch (error) {
+        showRagMessage(truncate(error?.message || String(error), 260), "error");
+      } finally {
+        if (active()) {
+          ragUploadButton.disabled = false;
+          ragUploadButton.lastElementChild.textContent = l("上传 PDF 并索引", "Upload PDF");
+        }
+      }
+    },
+    { signal: lifecycle },
+  );
+
+  function renderRagResult(data) {
+    ragResult.hidden = false;
+    ragResult.replaceChildren();
+    const header = make("div", { className: "result-head" });
+    const titleWrap = make("div", {}, [
+      make("span", { className: "eyebrow", text: l("全文证据问答", "Evidence-grounded answer") }),
+      make("h3", { text: data.query || l("研究问题", "Research question") }),
+    ]);
+    const badges = make("div", { className: "mini-badges" }, [
+      make("span", {
+        className: `pill ${data.degraded ? "warn" : "good"}`,
+        text: data.degraded ? l("降级结果", "Degraded") : l("证据增强", "Grounded"),
+      }),
+      data.engine ? make("span", { className: "mini-badge", text: data.engine }) : null,
+      data.model ? make("span", { className: "mini-badge", text: data.model }) : null,
+      make("span", {
+        className: "mini-badge",
+        text: (data.evidence || []).length ? l(`${(data.evidence || []).length} 条证据`, `${(data.evidence || []).length} passages`) : l("无证据", "No evidence"),
+      }),
+    ]);
+    header.append(titleWrap, badges);
+    ragResult.append(header);
+    if (data.degraded) {
+      const reasons = data.degradedReasons || (data.degradedReason ? [data.degradedReason] : []);
+      ragResult.append(
+        make("div", { className: "banner warn" }, [
+          icon("warning", 17),
+          make("div", { className: "banner-copy" }, [
+            make("strong", { text: l("检索或生成已降级", "Retrieval or generation degraded") }),
+            make("span", { text: truncate(reasons.join("；") || l("模型或向量服务暂不可用", "Model or vector service unavailable"), 260) }),
+          ]),
+        ]),
+      );
+    }
+    const answerCard = make("article", { className: "markdown-card" });
+    const answerBody = make("div", { className: "markdown-body" });
+    renderMarkdown(answerBody, data.answer || l("没有生成回答。", "No answer was generated."));
+    answerCard.append(answerBody);
+    ragResult.append(answerCard);
+    const evidence = data.evidence || [];
+    if (evidence.length) {
+      const evidenceSection = make("section", { className: "evidence-section" });
+      evidenceSection.append(
+        make("div", { className: "evidence-head" }, [
+          make("h4", { text: l("可追溯证据", "Traceable evidence") }),
+          make("span", { className: "mini-badge", text: l(`${evidence.length} 条`, `${evidence.length} passages`) }),
+        ]),
+      );
+      const grid = make("div", { className: "evidence-grid rag-evidence-grid" });
+      const cited = new Set(data.citedRefIds || []);
+      for (const item of evidence) {
+        const card = make("article", { className: "evidence-card rag-evidence-card" });
+        const pageLabel = item.pageStart
+          ? `p.${item.pageStart}${item.pageEnd && item.pageEnd !== item.pageStart ? `-${item.pageEnd}` : ""}`
+          : l("摘要/无页码", "Abstract/no page");
+        const sectionLabel = [item.section, item.subsection].filter(Boolean).join(" · ");
+        const top = make("div", { className: "evidence-top" }, [
+          make("span", { className: "ref-badge", text: item.refId || "E" }),
+          make("span", { className: "evidence-year", text: pageLabel }),
+        ]);
+        if (cited.has(item.refId)) {
+          top.append(make("span", { className: "pill good", text: l("已引用", "Cited") }));
+        }
+        card.append(top);
+        const target = isHttpUrl(item.pdfUrl) ? item.pdfUrl : isHttpUrl(item.url) ? item.url : "";
+        const title = target
+          ? make("a", {
+              className: "evidence-title",
+              text: item.title || l("未命名论文", "Untitled paper"),
+              attrs: { href: target, target: "_blank", rel: "noopener noreferrer" },
+            })
+          : make("span", { className: "evidence-title", text: item.title || l("未命名论文", "Untitled paper") });
+        card.append(title);
+        const metaParts = [];
+        if (item.year) metaParts.push(String(item.year));
+        if (item.authors) metaParts.push(truncate(item.authors, 70));
+        if (item.venue) metaParts.push(truncate(item.venue, 40));
+        if (metaParts.length) card.append(make("div", { className: "paper-meta", text: metaParts.join(" · ") }));
+        if (sectionLabel) card.append(make("div", { className: "rag-section-label", text: sectionLabel }));
+        card.append(make("p", { className: "rag-quote", text: item.quote || "" }));
+        const footerParts = [];
+        if (item.score !== null && item.score !== undefined) footerParts.push(l(`相关度 ${Math.round(Number(item.score) * 100)}%`, `score ${Math.round(Number(item.score) * 100)}%`));
+        if (item.sourceType) footerParts.push(item.sourceType === "abstract_fallback" ? l("摘要回退", "abstract fallback") : item.sourceType);
+        if (item.chunkId) footerParts.push(String(item.chunkId).slice(0, 18));
+        if (footerParts.length) card.append(make("div", { className: "paper-meta rag-evidence-footer", text: footerParts.join(" · ") }));
+        grid.append(card);
+      }
+      evidenceSection.append(grid);
+      ragResult.append(evidenceSection);
+    }
+  }
+
+  async function runRag() {
+    if (ragLoading) return;
+    const formData = new FormData(ragForm);
+    const query = String(formData.get("query") || "").trim();
+    if (!query) {
+      ragForm.querySelector('[name="query"]').focus();
+      return;
+    }
+    const generation = ++ragGeneration;
+    const requestScope = activeScope;
+    ragLoading = true;
+    ragSubmit.disabled = true;
+    ragSubmit.lastElementChild.textContent = l("正在检索证据…", "Retrieving evidence…");
+    ragSubmit.firstElementChild.classList.add("spin");
+    ragResult.hidden = false;
+    ragResult.replaceChildren(
+      make("div", { className: "survey-loading", attrs: { role: "status" } }, [
+        make("span", { className: "loading-dot" }),
+        make("div", {}, [
+          make("strong", { text: l("正在检索全文证据并生成回答", "Retrieving evidence and drafting the answer") }),
+          make("p", { text: l("向量召回、rerank 与大模型调用可能需要十几秒。", "Vector retrieval, reranking and the LLM call may take a few seconds.") }),
+        ]),
+      ]),
+    );
+    try {
+      const data = await callScopedBackend("rag_answer", {
+        query,
+        limit: Number(formData.get("limit") || 6),
+        rerank: Boolean(formData.get("rerank")),
+        answer: true,
+      });
+      if (!active() || generation !== ragGeneration || requestScope !== activeScope) return;
+      renderRagResult(data);
+    } catch (error) {
+      if (!active() || generation !== ragGeneration || requestScope !== activeScope) return;
+      showRagMessage(truncate(error?.message || String(error), 280), "error");
+    } finally {
+      if (active() && generation === ragGeneration) {
+        ragLoading = false;
+        ragSubmit.disabled = false;
+        ragSubmit.lastElementChild.textContent = l("检索并回答", "Answer question");
+        ragSubmit.firstElementChild.classList.remove("spin");
+      }
+    }
+  }
+
+  ragForm.addEventListener(
+    "submit",
+    (event) => {
+      event.preventDefault();
+      void runRag();
+    },
+    { signal: lifecycle },
+  );
+
+  // ---------------------------------------------------------------------------
   // Survey studio
   // ---------------------------------------------------------------------------
   const surveyPanel = panelMap.get("survey");
@@ -1584,6 +2117,19 @@ export function mountLiteratureWorkbench(root, context) {
     ]),
   ]);
   countField.querySelector("select").value = "8";
+  const surveyFulltextInput = make("input", {
+    attrs: { type: "checkbox", name: "fulltext" },
+  });
+  surveyFulltextInput.checked = true;
+  const surveyFulltextField = make("label", { className: "rag-checkbox span-2" }, [
+    surveyFulltextInput,
+    make("span", {
+      text: l(
+        "优先使用全文 RAG 证据（无全文时自动回退到摘要）",
+        "Prefer full-text RAG evidence (falls back to abstracts automatically)",
+      ),
+    }),
+  ]);
   const focusField = make("label", { className: "field span-2" }, [
     make("span", { text: l("重点关注（可选）", "Focus (optional)") }),
     make("textarea", {
@@ -1603,7 +2149,7 @@ export function mountLiteratureWorkbench(root, context) {
   });
   surveySubmit.append(icon("sparkles", 16), make("span", { text: l("生成综述草稿", "Generate survey draft") }));
   formActions.append(surveySubmit);
-  surveyForm.append(topicField, styleField, countField, focusField, formActions);
+  surveyForm.append(topicField, styleField, countField, surveyFulltextField, focusField, formActions);
   surveyFormCard.append(surveyForm);
   const historyCard = make("aside", { className: "surface-card history-card" });
   const historyHead = make("div", { className: "history-head" }, [
@@ -1685,6 +2231,7 @@ export function mountLiteratureWorkbench(root, context) {
         k: Number(formData.get("k") || 8),
         style: String(formData.get("style") || "comprehensive"),
         focus: String(formData.get("focus") || ""),
+        fulltext: Boolean(formData.get("fulltext")),
       });
       if (!active() || generation !== surveyGeneration || requestScope !== activeScope) return;
       currentSurvey = data;
@@ -1731,6 +2278,11 @@ export function mountLiteratureWorkbench(root, context) {
           ? l("公共池证据", "Public pool evidence")
           : l("个人库证据", "Personal library evidence"),
       }),
+      data.ragAugmented
+        ? make("span", { className: "mini-badge", text: l("全文证据", "Full-text evidence") })
+        : data.rag?.requested && data.rag?.used === false
+          ? make("span", { className: "mini-badge", text: l("摘要回退", "Abstract fallback") })
+          : null,
       data.saved ? make("span", { className: "mini-badge", text: l("已保存", "Saved") }) : null,
     ]);
     header.append(titleWrap, badges);
@@ -1808,6 +2360,36 @@ export function mountLiteratureWorkbench(root, context) {
       }
       evidenceSection.append(grid);
       surveyResult.append(evidenceSection);
+    }
+    const fulltextEvidence = data.fulltextEvidence || [];
+    if (fulltextEvidence.length) {
+      const fulltextSection = make("section", { className: "evidence-section" });
+      fulltextSection.append(
+        make("div", { className: "evidence-head" }, [
+          make("h4", { text: l("全文证据片段", "Full-text evidence passages") }),
+          make("span", { className: "mini-badge", text: l(`${fulltextEvidence.length} 条`, `${fulltextEvidence.length} passages`) }),
+        ]),
+      );
+      const fulltextGrid = make("div", { className: "evidence-grid rag-evidence-grid" });
+      for (const item of fulltextEvidence) {
+        const card = make("article", { className: "evidence-card rag-evidence-card" });
+        const pageLabel = item.pageStart
+          ? `p.${item.pageStart}${item.pageEnd && item.pageEnd !== item.pageStart ? `-${item.pageEnd}` : ""}`
+          : l("摘要/无页码", "Abstract/no page");
+        card.append(
+          make("div", { className: "evidence-top" }, [
+            make("span", { className: "ref-badge", text: item.refId || "S" }),
+            make("span", { className: "evidence-year", text: pageLabel }),
+          ]),
+          make("span", { className: "evidence-title", text: item.title || l("未命名论文", "Untitled paper") }),
+        );
+        const sectionLabel = [item.section, item.subsection].filter(Boolean).join(" · ");
+        if (sectionLabel) card.append(make("div", { className: "rag-section-label", text: sectionLabel }));
+        card.append(make("p", { className: "rag-quote", text: item.quote || "" }));
+        fulltextGrid.append(card);
+      }
+      fulltextSection.append(fulltextGrid);
+      surveyResult.append(fulltextSection);
     }
     if (data.promptForCopy) {
       const promptDetails = make("details", { className: "data-details" });

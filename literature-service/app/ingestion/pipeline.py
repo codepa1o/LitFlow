@@ -8,6 +8,8 @@ from ..config import Settings
 from ..database import LiteratureRepository
 from ..dataset import LiteratureDataset, normalize_key
 from ..processing.snapshot import write_dataset_files
+from ..rag.indexer import enqueue_rag_for_records
+from ..rag.repository import RagRepository
 from .http import RetryHttpClient
 from .models import export_paper_dict, normalize_raw_paper
 from .sources import SourceAdapter, create_source
@@ -52,12 +54,14 @@ class IngestionPipeline:
         settings: Settings,
         *,
         repository: LiteratureRepository | None = None,
+        rag_repository: RagRepository | None = None,
         sources_override: dict[str, SourceAdapter] | None = None,
         http: RetryHttpClient | None = None,
         sleep=time.sleep,
     ) -> None:
         self.settings = settings
         self.repository = repository
+        self.rag_repository = rag_repository
         self.sources_override = sources_override or {}
         self._owns_http = http is None
         self.http = http or RetryHttpClient()
@@ -180,10 +184,16 @@ class IngestionPipeline:
                 inserted = persisted["inserted"]
                 updated = persisted["updated"]
                 skipped += persisted["skipped"]
+                rag_enqueue = enqueue_rag_for_records(
+                    self.settings,
+                    records,
+                    rag_repository=self.rag_repository,
+                )
             else:
                 inserted, updated, file_stats = self._persist_files(records)
                 skipped += file_stats.get("skipped", 0)
                 derivative = {}
+                rag_enqueue = {"enabled": False, "queued": 0, "existing": 0, "jobIds": []}
             return {
                 "fetched": fetched,
                 "inserted": inserted,
@@ -192,6 +202,7 @@ class IngestionPipeline:
                 "errors": errors,
                 "sources": source_summary,
                 "derivative": derivative,
+                "rag": rag_enqueue,
             }
         finally:
             if self._owns_http:

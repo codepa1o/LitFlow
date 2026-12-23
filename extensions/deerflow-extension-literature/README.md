@@ -4,12 +4,19 @@
 
 - “能力中心”下方的“LitFlow 文献知识图谱”侧边栏入口；
 - `/workspace/extensions/research.literature/workbench` 工作台页面；
-- 主题演化、文献检索、知识图谱、综述工作台四个视图；
+- 主题演化、文献检索、知识图谱、智能问答（全文 RAG）、综述工作台五个视图；
 - 调用 `literature-service` 的认证后端动作；
 - `literature_search`、`live_paper_search`、`topic_evolution`、
-  `literature_graph`、`generate_literature_survey` 五个 Agent 工具。
+  `literature_graph`、`generate_literature_survey`、`literature_rag_answer`
+  六个 Agent 工具。
   其中 `literature_search` 查询 LitFlow 本地语料；`live_paper_search`
-  实时查询 OpenAlex、Semantic Scholar、arXiv，并把结果写入 LitFlow。
+  实时查询 OpenAlex、Semantic Scholar、arXiv，并把结果写入 LitFlow；
+  `literature_rag_answer` 基于当前用户文献库的全文证据回答并返回 `[E#]` 引用；
+  `generate_literature_survey` 默认优先使用全文证据，无索引时自动回退摘要。
+
+智能问答页支持查看索引状态、为当前文献库批量创建索引任务、上传 PDF/TXT/Markdown、
+调用 BGE-M3/reranker 检索证据并展示页码、章节和原文。相关后端动作包括
+`rag_status`、`rag_index`、`rag_upload`、`rag_evidence`、`rag_answer`。
 
 ## 部署配置
 

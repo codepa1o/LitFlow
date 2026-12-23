@@ -109,6 +109,29 @@ def _scope(payload: Mapping[str, Any]) -> str:
     return value
 
 
+def _boolean(payload: Mapping[str, Any], key: str, default: bool) -> bool:
+    value = payload.get(key, default)
+    if type(value) is not bool:
+        raise ValueError(f"Invalid field: {key}")
+    return value
+
+
+def _paper_ids(payload: Mapping[str, Any]) -> list[str]:
+    value = payload.get("paper_ids")
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > 500:
+        raise ValueError("Invalid field: paper_ids")
+    result: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or len(item) > 200:
+            raise ValueError("Invalid field: paper_ids")
+        cleaned = item.strip()
+        if cleaned and cleaned not in result:
+            result.append(cleaned)
+    return result
+
+
 def _live_sources(payload: Mapping[str, Any]) -> list[str]:
     value = payload.get("sources")
     if value is None:
@@ -318,6 +341,7 @@ class LiteratureClient:
                 },
             )
         if name == "generate_survey":
+            fulltext = _boolean(payload, "fulltext", True)
             return await call(
                 "POST",
                 "/api/v1/survey-draft",
@@ -328,8 +352,78 @@ class LiteratureClient:
                     "style": _text(payload, "style", 80) or "comprehensive",
                     "save": True,
                     "scope": scope,
+                    "fulltext": fulltext,
                 },
                 timeout=min(self.timeout, 28.0),
+            )
+        if name == "rag_status":
+            query_params: dict[str, Any] = {"scope": scope}
+            paper_id = _text(payload, "paper_id", 200)
+            if paper_id:
+                query_params["paper_id"] = paper_id
+            return await call(
+                "GET",
+                f"/api/v1/rag/status?{urllib.parse.urlencode(query_params)}",
+            )
+        if name == "rag_index":
+            return await call(
+                "POST",
+                "/api/v1/rag/index",
+                {
+                    "scope": scope,
+                    "paper_ids": _paper_ids(payload),
+                    "reindex": _boolean(payload, "reindex", False),
+                },
+                timeout=min(self.timeout, 30.0),
+            )
+        if name in {"rag_evidence", "rag_answer"}:
+            request_payload: dict[str, Any] = {
+                "query": _text(payload, "query", 1000, required=True),
+                "scope": scope,
+                "paper_ids": _paper_ids(payload),
+                "limit": _integer(payload, "limit", 6, 1, 12),
+            }
+            if "rerank" in payload:
+                request_payload["rerank"] = _boolean(payload, "rerank", True)
+            from_year = _optional_integer(payload, "from_year", 1900, 2100)
+            to_year = _optional_integer(payload, "to_year", 1900, 2100)
+            if from_year is not None:
+                request_payload["year_from"] = from_year
+            if to_year is not None:
+                request_payload["year_to"] = to_year
+            if name == "rag_evidence":
+                return await call(
+                    "POST",
+                    "/api/v1/rag/evidence",
+                    request_payload,
+                    timeout=min(self.timeout, 25.0),
+                )
+            request_payload["answer"] = _boolean(payload, "answer", True)
+            return await call(
+                "POST",
+                "/api/v1/rag/query",
+                request_payload,
+                timeout=min(self.timeout, 28.0),
+            )
+        if name == "rag_upload":
+            upload_payload: dict[str, Any] = {
+                "title": _text(payload, "title", 500, required=True),
+                "filename": _text(payload, "filename", 255, required=True),
+                "content_base64": payload.get("content_base64"),
+                "abstract": _text(payload, "abstract", 20000),
+                "authors": _text(payload, "authors", 2000),
+                "venue": _text(payload, "venue", 500),
+            }
+            if not isinstance(upload_payload["content_base64"], str) or not upload_payload["content_base64"]:
+                raise ValueError("Invalid field: content_base64")
+            year = _optional_integer(payload, "year", 1900, 2100)
+            if year is not None:
+                upload_payload["year"] = year
+            return await call(
+                "POST",
+                "/api/v1/rag/upload",
+                upload_payload,
+                timeout=min(self.timeout, 30.0),
             )
         if name == "list_surveys":
             query = urllib.parse.urlencode(
@@ -421,6 +515,44 @@ def _compact_live_search(result: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _compact_rag_result(result: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "query": result.get("query"),
+        "scope": result.get("scope"),
+        "answer": str(result.get("answer") or "")[:20000],
+        "engine": result.get("engine"),
+        "embeddingModel": result.get("embeddingModel"),
+        "rerankModel": result.get("rerankModel"),
+        "model": result.get("model"),
+        "degraded": result.get("degraded"),
+        "degradedReason": result.get("degradedReason"),
+        "degradedReasons": result.get("degradedReasons") or [],
+        "citedRefIds": result.get("citedRefIds") or [],
+        "invalidCitations": result.get("invalidCitations") or [],
+        "latencyMs": result.get("latencyMs"),
+        "evidence": [
+            {
+                "refId": item.get("refId"),
+                "paperId": item.get("paperId"),
+                "chunkId": item.get("chunkId"),
+                "title": item.get("title"),
+                "year": item.get("year"),
+                "authors": item.get("authors"),
+                "venue": item.get("venue"),
+                "url": item.get("url"),
+                "pdfUrl": item.get("pdfUrl"),
+                "pageStart": item.get("pageStart"),
+                "pageEnd": item.get("pageEnd"),
+                "section": item.get("section"),
+                "quote": str(item.get("quote") or "")[:1600],
+                "score": item.get("score"),
+                "sourceType": item.get("sourceType"),
+            }
+            for item in (result.get("evidence") or [])[:12]
+        ],
+    }
+
+
 def _make_tools(client: LiteratureClient) -> tuple[ModelTool, ...]:
     async def literature_search(payload: Mapping[str, Any], context) -> str:
         query = _text(payload, "query", 500, required=True)
@@ -499,6 +631,7 @@ def _make_tools(client: LiteratureClient) -> tuple[ModelTool, ...]:
                 "k": _integer(payload, "k", 8, 1, 15),
                 "focus": _text(payload, "focus", 1000),
                 "style": _text(payload, "style", 80) or "comprehensive",
+                "fulltext": _boolean(payload, "fulltext", True),
             },
             context,
         )
@@ -512,6 +645,8 @@ def _make_tools(client: LiteratureClient) -> tuple[ModelTool, ...]:
                 "model": result.get("model"),
                 "error": result.get("error"),
                 "draftMarkdown": markdown,
+                "ragAugmented": result.get("ragAugmented"),
+                "rag": result.get("rag"),
                 "papers": [
                     {
                         "refId": paper.get("refId"),
@@ -521,11 +656,37 @@ def _make_tools(client: LiteratureClient) -> tuple[ModelTool, ...]:
                     }
                     for paper in result.get("papers", [])[:15]
                 ],
+                "fulltextEvidence": [
+                    {
+                        "refId": item.get("refId"),
+                        "paperId": item.get("paperId"),
+                        "title": item.get("title"),
+                        "pageStart": item.get("pageStart"),
+                        "pageEnd": item.get("pageEnd"),
+                        "section": item.get("section"),
+                        "quote": str(item.get("quote") or "")[:900],
+                    }
+                    for item in (result.get("fulltextEvidence") or [])[:12]
+                ],
                 "saved": result.get("saved"),
                 "id": result.get("id"),
             },
             ensure_ascii=False,
         )
+
+    async def rag_answer(payload: Mapping[str, Any], context) -> str:
+        result = await client.action(
+            "rag_answer",
+            {
+                "query": _text(payload, "query", 1000, required=True),
+                "limit": _integer(payload, "limit", 6, 1, 12),
+                "rerank": _boolean(payload, "rerank", True),
+                "answer": True,
+                "paper_ids": _paper_ids(payload),
+            },
+            context,
+        )
+        return json.dumps(_compact_rag_result(result), ensure_ascii=False)
 
     return (
         ModelTool(
@@ -640,11 +801,40 @@ def _make_tools(client: LiteratureClient) -> tuple[ModelTool, ...]:
                         "type": "string",
                         "enum": ["comprehensive", "progress", "comparison", "trends"],
                     },
+                    "fulltext": {
+                        "type": "boolean",
+                        "description": "Use indexed full-text evidence when available.",
+                    },
                 },
                 "required": ["topic"],
                 "additionalProperties": False,
             },
             generate_survey,
+        ),
+        ModelTool(
+            "literature_rag_answer",
+            "Answer a research question using full-text evidence retrieved from the current "
+            "user's LitFlow library. Returns a concise answer with [E1] citations and "
+            "traceable evidence snippets containing paper id, page, section and quote. "
+            "Use this for questions about methods, datasets, results, limitations or "
+            "cross-paper comparisons. Never cite a source that is not present in the "
+            "returned evidence list.",
+            {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "minLength": 1, "maxLength": 1000},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 12},
+                    "rerank": {"type": "boolean"},
+                    "paper_ids": {
+                        "type": "array",
+                        "items": {"type": "string", "maxLength": 200},
+                        "maxItems": 100,
+                    },
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+            rag_answer,
         ),
     )
 
@@ -674,6 +864,11 @@ def install(registry, config):
         "live_paper_search",
         "graph_explore",
         "generate_survey",
+        "rag_status",
+        "rag_index",
+        "rag_evidence",
+        "rag_answer",
+        "rag_upload",
         "list_surveys",
         "get_survey",
     )

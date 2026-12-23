@@ -17,6 +17,8 @@ from .ingestion.http import RetryHttpClient
 from .ingestion.models import normalize_raw_paper
 from .ingestion.pipeline import rebuild_derivatives
 from .ingestion.sources import create_source
+from .rag.indexer import enqueue_rag_for_records
+from .rag.repository import RagRepository
 
 logger = logging.getLogger(__name__)
 
@@ -237,12 +239,14 @@ class LivePaperSearchService:
         self,
         settings: Settings,
         repository: LiteratureRepository | None = None,
+        rag_repository: RagRepository | None = None,
         *,
         source_fetcher: Callable[[str, str, int, int, int], list[dict[str, Any]]] | None = None,
         today: date | None = None,
     ) -> None:
         self.settings = settings
         self.repository = repository
+        self.rag_repository = rag_repository
         self.source_fetcher = source_fetcher or partial(
             _remote_source_fetch,
             settings=settings,
@@ -419,6 +423,13 @@ class LivePaperSearchService:
                     "datasetRevision": derivative.get("revision"),
                 }
             )
+            rag_enqueue = enqueue_rag_for_records(
+                self.settings,
+                [item["record"] for item in selected],
+                rag_repository=self.rag_repository,
+            )
+            if rag_enqueue.get("enabled"):
+                persistence["rag"] = rag_enqueue
             if user_id:
                 persistence["libraryRevision"] = derivative.get("revision")
         if user_id and self.repository is not None:

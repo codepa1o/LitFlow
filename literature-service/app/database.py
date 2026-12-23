@@ -792,7 +792,7 @@ class LiteratureRepository:
         source_thread_id: str = "",
         source_run_id: str = "",
         public_pool: bool = False,
-    ) -> dict[str, int]:
+    ) -> dict[str, Any]:
         from psycopg.types.json import Jsonb
 
         if not self.available:
@@ -800,6 +800,7 @@ class LiteratureRepository:
         inserted = 0
         updated = 0
         skipped = 0
+        paper_ids: list[str] = []
         touched_library = False
         touched_canonical = False
         touched_public = False
@@ -882,6 +883,8 @@ class LiteratureRepository:
                     ),
                 )
                 stored_id, was_inserted, stored_public = cursor.fetchone()
+                if stored_id not in paper_ids:
+                    paper_ids.append(str(stored_id))
                 touched_canonical = True
                 touched_public = touched_public or bool(stored_public)
                 topic_id = paper.get("topic_id")
@@ -977,10 +980,11 @@ class LiteratureRepository:
                         updated_at = NOW()
                     """
                 )
-        result: dict[str, int] = {
+        result: dict[str, Any] = {
             "inserted": inserted,
             "updated": updated,
             "skipped": skipped,
+            "paperIds": paper_ids,
         }
         if revision is not None:
             result["revision"] = revision

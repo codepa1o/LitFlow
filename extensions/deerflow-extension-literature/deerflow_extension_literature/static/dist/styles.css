@@ -2325,3 +2325,127 @@ a.dash-paper-title:hover { color: #4f46e5; text-decoration: underline; text-unde
   .dash-network-edge,
   .dash-network-dot { transition: none !important; }
 }
+
+/* RAG Q&A */
+.rag-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  grid-column: 1 / -1;
+  min-height: 28px;
+}
+
+.rag-task-progress {
+  grid-column: 1 / -1;
+}
+
+.rag-task-progress > .lit-icon {
+  color: var(--primary);
+}
+
+.rag-task-progress.warn > .lit-icon {
+  color: #b45309;
+}
+
+.rag-progress-track {
+  width: 100%;
+  height: 6px;
+  margin-top: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--lit-line) 72%, transparent);
+}
+
+.rag-progress-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width 180ms ease;
+}
+
+.rag-task-progress.warn .rag-progress-track > span {
+  background: #d97706;
+}
+
+.rag-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding: 18px;
+}
+
+.rag-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--lit-muted);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.rag-checkbox input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.rag-form .rag-checkbox:not(.span-2) {
+  align-self: end;
+  min-height: 38px;
+}
+
+.rag-result {
+  margin-top: 16px;
+}
+
+.rag-evidence-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.rag-evidence-card {
+  min-width: 0;
+}
+
+.rag-section-label {
+  margin-top: 6px;
+  color: var(--lit-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.rag-quote {
+  max-height: 230px;
+  margin: 9px 0 0;
+  padding: 10px 11px;
+  overflow: auto;
+  border: 1px solid var(--lit-line);
+  border-radius: 10px;
+  background: var(--lit-soft);
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.rag-evidence-footer {
+  margin-top: 8px;
+  font-size: 10px;
+  opacity: 0.82;
+}
+
+@media (max-width: 820px) {
+  .rag-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rag-form .span-2,
+  .rag-evidence-grid {
+    grid-column: 1 / -1;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

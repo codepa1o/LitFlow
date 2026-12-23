@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import hashlib
 import logging
 import os
+from pathlib import Path
 from contextlib import asynccontextmanager, suppress
 from typing import Any, Literal
 
@@ -21,6 +25,9 @@ from .history import HistoryStore
 from .live_search import LivePaperSearchService
 from .ingestion.sources import SOURCE_REGISTRY
 from .processing.exports import export_all
+from .rag.downloader import DownloadError, PdfDownloader
+from .rag.repository import RagRepository
+from .rag.service import RagService, create_rag_service
 from .survey import LlmConfig, generate_survey, load_llm_config
 
 logging.basicConfig(
@@ -58,6 +65,7 @@ class SurveyRequest(BaseModel):
     style: str = Field(default="comprehensive", max_length=80)
     save: bool = True
     scope: Scope = "personal"
+    fulltext: bool = False
 
 
 class IngestRunRequest(BaseModel):
@@ -86,6 +94,36 @@ class LivePaperSearchRequest(BaseModel):
 class AssignLibraryRequest(BaseModel):
     user_id: str = Field(min_length=1, max_length=200)
     paper_ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+class RagEvidenceRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=1000)
+    scope: Scope = "personal"
+    paper_ids: list[str] = Field(default_factory=list, max_length=500)
+    limit: int = Field(default=6, ge=1, le=20)
+    rerank: bool | None = None
+    year_from: int | None = Field(default=None, ge=1900, le=2100)
+    year_to: int | None = Field(default=None, ge=1900, le=2100)
+
+
+class RagQueryRequest(RagEvidenceRequest):
+    answer: bool = True
+
+
+class RagIndexRequest(BaseModel):
+    scope: Scope = "personal"
+    paper_ids: list[str] = Field(default_factory=list, max_length=500)
+    reindex: bool = False
+
+
+class RagUploadRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=500)
+    filename: str = Field(default="upload.pdf", min_length=1, max_length=255)
+    content_base64: str = Field(min_length=1)
+    year: int | None = Field(default=None, ge=1900, le=2100)
+    abstract: str = Field(default="", max_length=20000)
+    authors: str = Field(default="", max_length=2000)
+    venue: str = Field(default="", max_length=500)
 
 
 async def _load_dataset_from_repository(
@@ -186,6 +224,13 @@ async def lifespan(app: FastAPI):
     app.state.llm = llm
     app.state.history = history
     app.state.repo = repository
+    rag_repository = RagRepository(
+        settings.database_url,
+        embedding_dim=settings.rag_embedding_dim,
+    )
+    rag_service = create_rag_service(settings, rag_repository)
+    app.state.rag_repo = rag_repository
+    app.state.rag_service = rag_service
     app.state.revision = await asyncio.to_thread(repository.get_revision) if repository.available else 0
     app.state.refresh_lock = asyncio.Lock()
     app.state.user_datasets = {}
@@ -199,12 +244,13 @@ async def lifespan(app: FastAPI):
     ):
         refresh_task = asyncio.create_task(_dataset_refresh_loop(app))
     logger.info(
-        "Literature service ready: isolated=%s papers=%s graph=%s llm=%s history=%s storage=%s",
+        "Literature service ready: isolated=%s papers=%s graph=%s llm=%s history=%s rag=%s storage=%s",
         settings.isolation_enabled,
         len(dataset.papers),
         bool(graph and graph.ready),
         llm.configured,
         history.available,
+        rag_service.available,
         "postgres" if repository.available else "files",
     )
     try:
@@ -324,6 +370,27 @@ def _invalidate_user_dataset(request: Request, user_id: str) -> None:
     cache.pop(user_id, None)
 
 
+def _allowed_paper_ids(
+    dataset: LiteratureDataset,
+    requested: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    available = [paper.id for paper in dataset.papers]
+    available_set = set(available)
+    if not requested:
+        return available, []
+    allowed = [
+        paper_id
+        for paper_id in dict.fromkeys(requested)
+        if paper_id in available_set
+    ]
+    denied = [
+        paper_id
+        for paper_id in dict.fromkeys(requested)
+        if paper_id not in available_set
+    ]
+    return allowed, denied
+
+
 def _library_graph_stats(dataset: LiteratureDataset) -> dict[str, int]:
     authors = {name for paper in dataset.papers for name in paper.authors_list}
     topics = len([topic for topic in dataset.topics.values() if topic.paper_count > 0])
@@ -382,6 +449,10 @@ async def health(request: Request) -> dict[str, Any]:
         "papers": len(dataset.papers),
         "graphReady": bool(graph and graph.ready),
         "historyReady": history.available,
+        "ragEnabled": settings.rag_enabled,
+        "ragReady": bool(request.app.state.rag_service.available),
+        "ragParser": settings.rag_parser,
+        "ragEmbeddingModel": request.app.state.rag_service.config.embedding_identity,
         "llmConfigured": llm.configured,
         "isolated": settings.isolation_enabled,
         "authConfigured": bool(settings.auth_secret),
@@ -420,6 +491,16 @@ async def overview(
     }
     payload["llm"] = {"configured": llm.configured, "model": llm.model}
     payload["history"] = {"available": history.available}
+    rag_service: RagService = request.app.state.rag_service
+    payload["rag"] = {
+        "enabled": rag_service.config.enabled,
+        "available": rag_service.available,
+        "parser": rag_service.config.parser,
+        "embeddingModel": rag_service.config.embedding_identity,
+        "rerankEnabled": bool(
+            rag_service.config.rerank_enabled and rag_service.config.rerank_base_url
+        ),
+    }
     payload["service"] = {"version": __version__}
     payload["scope"] = scope
     return payload
@@ -566,6 +647,41 @@ async def survey_draft(request: Request, body: SurveyRequest) -> dict[str, Any]:
     dataset = await _scope_dataset(request, actor, body.scope)
     llm: LlmConfig = request.app.state.llm
     history: HistoryStore = request.app.state.history
+    rag_service: RagService = request.app.state.rag_service
+    rag_info: dict[str, Any] = {"requested": bool(body.fulltext), "used": False}
+    fulltext_evidence: list[dict[str, Any]] = []
+    if body.fulltext:
+        if rag_service.available:
+            paper_ids = [paper.id for paper in dataset.papers]
+            retrieval = await asyncio.to_thread(
+                rag_service.retrieve,
+                body.topic,
+                paper_ids,
+                limit=min(12, max(6, body.k)),
+                rerank=None,
+                scope=body.scope,
+                viewer_user_id=actor.user_id,
+            )
+            fulltext_evidence = list(retrieval.get("evidence") or [])[:12]
+            rag_info.update(
+                {
+                    "available": True,
+                    "used": bool(fulltext_evidence),
+                    "engine": retrieval.get("engine"),
+                    "degraded": retrieval.get("degraded"),
+                    "degradedReasons": retrieval.get("degradedReasons") or [],
+                    "evidenceCount": len(fulltext_evidence),
+                }
+            )
+        else:
+            rag_info.update(
+                {
+                    "available": False,
+                    "used": False,
+                    "reason": rag_service.repository.last_error
+                    or "RAG 未启用或存储不可用",
+                }
+            )
     try:
         draft = await generate_survey(
             dataset,
@@ -574,12 +690,14 @@ async def survey_draft(request: Request, body: SurveyRequest) -> dict[str, Any]:
             k=body.k,
             focus=body.focus,
             style=body.style,
+            fulltext_evidence=fulltext_evidence,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     draft["id"] = None
     draft["saved"] = False
     draft["scope"] = body.scope
+    draft["rag"] = rag_info
     if body.save and history.available:
         try:
             draft["id"] = await asyncio.to_thread(
@@ -701,7 +819,11 @@ async def live_paper_search(
     settings: Settings = request.app.state.settings
     if body.persist and not repository.available:
         raise HTTPException(status_code=503, detail="PostgreSQL 数据层未启用，无法落库")
-    service = LivePaperSearchService(settings, repository)
+    service = LivePaperSearchService(
+        settings,
+        repository,
+        rag_repository=request.app.state.rag_repo,
+    )
     try:
         return await asyncio.to_thread(
             service.search,
@@ -923,3 +1045,293 @@ async def export_dataset(request: Request) -> dict[str, Any]:
     dataset = request.app.state.dataset
     result = await asyncio.to_thread(export_all, dataset, settings.export_dir)
     return {"status": "succeeded", **result}
+
+
+def _require_rag_service(request: Request) -> RagService:
+    service: RagService = request.app.state.rag_service
+    if not service.config.enabled:
+        raise HTTPException(status_code=503, detail="RAG 功能尚未启用")
+    if not service.repository.available:
+        raise HTTPException(
+            status_code=503,
+            detail=service.repository.last_error or "RAG 存储不可用",
+        )
+    return service
+
+
+@app.get("/api/v1/rag/status")
+async def rag_status(
+    request: Request,
+    scope: Scope = Query(default="personal"),
+    paper_id: str | None = Query(default=None, max_length=200),
+) -> dict[str, Any]:
+    actor = _actor(request)
+    dataset = await _scope_dataset(request, actor, scope)
+    requested = [paper_id] if paper_id else None
+    allowed_ids, denied_ids = _allowed_paper_ids(dataset, requested)
+    if paper_id and not allowed_ids:
+        raise HTTPException(status_code=404, detail="论文不在当前可访问范围内")
+    service: RagService = request.app.state.rag_service
+    payload = await asyncio.to_thread(service.status, allowed_ids)
+    payload["scope"] = scope
+    payload["accessiblePapers"] = len(allowed_ids)
+    if denied_ids:
+        payload["deniedCount"] = len(denied_ids)
+    return payload
+
+
+@app.post("/api/v1/rag/index", status_code=202)
+async def rag_index(
+    request: Request,
+    body: RagIndexRequest,
+) -> dict[str, Any]:
+    actor = _actor(request)
+    service = _require_rag_service(request)
+    if body.scope == "public" and not actor.is_admin:
+        raise HTTPException(status_code=403, detail="公共文献池索引需要管理员权限")
+    dataset = await _scope_dataset(request, actor, body.scope)
+    requested = body.paper_ids or None
+    allowed_ids, denied_ids = _allowed_paper_ids(dataset, requested)
+    if denied_ids:
+        raise HTTPException(status_code=403, detail="请求包含无权访问或不在当前范围的论文")
+    selected_ids = allowed_ids[:500]
+    truncated = max(0, len(allowed_ids) - len(selected_ids))
+    if not selected_ids:
+        return {
+            "scope": body.scope,
+            "selected": 0,
+            "queued": 0,
+            "existing": 0,
+            "truncated": 0,
+            "jobIds": [],
+        }
+    result = await asyncio.to_thread(
+        service.enqueue,
+        selected_ids,
+        reindex=body.reindex,
+    )
+    return {
+        "scope": body.scope,
+        "selected": len(selected_ids),
+        "truncated": truncated,
+        **result,
+    }
+
+
+@app.post("/api/v1/rag/evidence")
+async def rag_evidence(
+    request: Request,
+    body: RagEvidenceRequest,
+) -> dict[str, Any]:
+    actor = _actor(request)
+    service = _require_rag_service(request)
+    if (
+        body.year_from is not None
+        and body.year_to is not None
+        and body.year_from > body.year_to
+    ):
+        raise HTTPException(status_code=422, detail="year_from 不能大于 year_to")
+    dataset = await _scope_dataset(request, actor, body.scope)
+    allowed_ids, denied_ids = _allowed_paper_ids(
+        dataset,
+        body.paper_ids or None,
+    )
+    if body.paper_ids and denied_ids:
+        raise HTTPException(status_code=403, detail="请求包含无权访问或不在当前范围的论文")
+    payload = await asyncio.to_thread(
+        service.retrieve,
+        body.query,
+        allowed_ids,
+        limit=body.limit,
+        rerank=body.rerank,
+        scope=body.scope,
+        viewer_user_id=actor.user_id,
+        year_from=body.year_from,
+        year_to=body.year_to,
+    )
+    payload["scope"] = body.scope
+    payload["accessiblePapers"] = len(allowed_ids)
+    return payload
+
+
+@app.post("/api/v1/rag/query")
+async def rag_query(
+    request: Request,
+    body: RagQueryRequest,
+) -> dict[str, Any]:
+    actor = _actor(request)
+    service = _require_rag_service(request)
+    if (
+        body.year_from is not None
+        and body.year_to is not None
+        and body.year_from > body.year_to
+    ):
+        raise HTTPException(status_code=422, detail="year_from 不能大于 year_to")
+    dataset = await _scope_dataset(request, actor, body.scope)
+    allowed_ids, denied_ids = _allowed_paper_ids(
+        dataset,
+        body.paper_ids or None,
+    )
+    if body.paper_ids and denied_ids:
+        raise HTTPException(status_code=403, detail="请求包含无权访问或不在当前范围的论文")
+    llm: LlmConfig = request.app.state.llm
+    if body.answer:
+        payload = await service.answer(
+            body.query,
+            allowed_ids,
+            llm,
+            limit=body.limit,
+            rerank=body.rerank,
+            scope=body.scope,
+            viewer_user_id=actor.user_id,
+            year_from=body.year_from,
+            year_to=body.year_to,
+        )
+    else:
+        payload = await asyncio.to_thread(
+            service.retrieve,
+            body.query,
+            allowed_ids,
+            limit=body.limit,
+            rerank=body.rerank,
+            scope=body.scope,
+            viewer_user_id=actor.user_id,
+            year_from=body.year_from,
+            year_to=body.year_to,
+        )
+        payload.update(
+            {
+                "answer": "",
+                "citedRefIds": [],
+                "invalidCitations": [],
+                "model": llm.model,
+            }
+        )
+    payload["scope"] = body.scope
+    payload["accessiblePapers"] = len(allowed_ids)
+    return payload
+
+
+@app.post("/api/v1/rag/upload", status_code=202)
+async def rag_upload(
+    request: Request,
+    body: RagUploadRequest,
+) -> dict[str, Any]:
+    actor = _actor(request)
+    service = _require_rag_service(request)
+    settings: Settings = request.app.state.settings
+    repository: LiteratureRepository = request.app.state.repo
+    if not repository.available:
+        raise HTTPException(status_code=503, detail="PostgreSQL 数据层未启用")
+    suffix = Path(body.filename).suffix.lower()
+    if suffix not in {".pdf", ".txt", ".md"}:
+        raise HTTPException(status_code=422, detail="仅支持 PDF、TXT 或 Markdown 文件")
+    max_bytes = max(1, settings.rag_max_file_mb) * 1024 * 1024
+    if len(body.content_base64) > (max_bytes * 4 // 3 + 1024):
+        raise HTTPException(status_code=413, detail="上传文件超过大小限制")
+    try:
+        raw = base64.b64decode(body.content_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="文件内容不是有效的 Base64") from exc
+    if not raw:
+        raise HTTPException(status_code=422, detail="上传文件为空")
+    if len(raw) > max_bytes:
+        raise HTTPException(status_code=413, detail="上传文件超过大小限制")
+    title = body.title.strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="论文标题不能为空")
+    digest = hashlib.sha256(raw).hexdigest()
+    identity = hashlib.sha1(f"{actor.user_id}|{digest}".encode("utf-8")).hexdigest()
+    paper_id = f"p-upload-{identity[:16]}"
+    authors_list = [
+        part.strip()
+        for part in body.authors.replace(";", ",").split(",")
+        if part.strip()
+    ]
+    record = {
+        "id": paper_id,
+        "dedup_key": f"upload:{identity}",
+        "doi": "",
+        "title": title,
+        "abstract": body.abstract.strip(),
+        "authors": body.authors.strip(),
+        "authors_json": authors_list,
+        "citations": 0,
+        "source": "User Upload",
+        "url": "",
+        "pdf_url": "",
+        "year": body.year,
+        "keywords": "",
+        "keywords_json": [],
+        "venue": body.venue.strip(),
+        "affiliation": "",
+        "author_relation_notes": "",
+        "subdomain": "",
+        "content_hash": digest,
+        "raw_payload": {
+            "upload": {
+                "filename": Path(body.filename).name,
+                "ownerUserId": actor.user_id,
+            }
+        },
+    }
+    try:
+        stats = await asyncio.to_thread(
+            repository.upsert_papers,
+            [record],
+            user_id=actor.user_id,
+            added_via="upload",
+            public_pool=False,
+        )
+        stored_ids = list(stats.get("paperIds") or [paper_id])
+        stored_id = str(stored_ids[0])
+        downloader = PdfDownloader(service.config)
+        saved = await asyncio.to_thread(
+            downloader.save_bytes,
+            stored_id,
+            raw,
+            suffix=suffix,
+        )
+        await asyncio.to_thread(
+            service.repository.update_document,
+            stored_id,
+            owner_user_id=actor.user_id,
+            source_type="upload",
+            source_url="",
+            storage_path=saved.relative_path,
+            sha256=saved.sha256,
+            status="pending",
+            error="",
+        )
+        queued = await asyncio.to_thread(
+            service.enqueue,
+            [stored_id],
+            reindex=True,
+            payload={
+                "storage_path": saved.relative_path,
+                "ownerUserId": actor.user_id,
+            },
+        )
+    except DownloadError as exc:
+        status_code = 413 if "超过" in str(exc) else 422
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    _invalidate_user_dataset(request, actor.user_id)
+    return {
+        "paperId": stored_id,
+        "bytes": len(raw),
+        "filename": Path(body.filename).name,
+        "sourceType": "upload",
+        **queued,
+    }
+
+
+@app.delete("/api/v1/rag/documents/{paper_id}")
+async def rag_delete_document(request: Request, paper_id: str) -> dict[str, Any]:
+    actor = _actor(request)
+    service = _require_rag_service(request)
+    if not actor.is_admin:
+        dataset = await _user_dataset(request, actor)
+        if paper_id not in {paper.id for paper in dataset.papers}:
+            raise HTTPException(status_code=404, detail="文献库中未找到该论文")
+    result = await asyncio.to_thread(service.delete_document, paper_id)
+    return result

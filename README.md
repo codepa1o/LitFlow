@@ -36,6 +36,10 @@ litflow-worker（常驻）
   两个运行时基底镜像。LitFlow 在构建阶段从它们派生自己的品牌化镜像，不需要启动
   DeerFlow 容器，也不会修改 DeerFlow 仓库。
 - 本地 `.env` 中已设置 `YULAN_API_KEY`。
+- 首次启动全文 RAG 会构建 Docling/RAG-Anything RAG Worker 镜像；Embedding 和 Rerank
+  通过远程 API 提供；本地默认不需要下载 BGE-M3 或 reranker 模型。Docling 解析 PDF 时
+  仍会在 RAG Worker 卷中缓存版面/表格模型（除非改用 `RAG_PARSER=pypdf`）；OCR 使用
+  RapidOCR 的 ONNX Runtime 后端，避免 PyTorch `weights_only=True` 与旧权重格式的兼容问题。
 
 ```powershell
 Set-Location D:\dev\project\research\12.17\LitFlow
@@ -76,8 +80,12 @@ PostgreSQL，并同步到 Neo4j。后续数据采集会持久化到 PostgreSQL�
 | `litflow-redis` | `litflow-redis` | 无（容器内 6379） | 流式响应桥接与运行状态缓存 |
 | `litflow-api` | `litflow-api` | `127.0.0.1:8090` | FastAPI 领域服务 |
 | `litflow-worker` | `litflow-worker` | 无 | 定时采集与后台任务 |
+| `litflow-rag-worker` | `litflow-rag-worker` | 无 | 全文下载、Docling/RAG-Anything 解析、切块与向量索引 |
 | `neo4j` | `litflow-neo4j` | `127.0.0.1:7475 / 7688` | Browser / Bolt |
-| `postgres` | `litflow-postgres` | `127.0.0.1:5433` | 主数据与任务队列 |
+| `postgres` | `litflow-postgres` | `127.0.0.1:5433` | 主数据、任务队列与 pgvector 证据索引 |
+
+Embedding 与 Rerank 不在本地起模型服务，分别调用 DashScope Compatible Mode 和
+SiliconFlow API。
 
 ## 核心功能
 
@@ -87,12 +95,59 @@ PostgreSQL，并同步到 Neo4j。后续数据采集会持久化到 PostgreSQL�
 - **主题体系**：围绕 8 大计算机/AI 主题进行关键词加权分类，并统计主题热度、影响力和
   年度演化。
 - **检索**：Neo4j 关键词检索（不可用时自动回退本地检索）+ TF-IDF/GloVe 混合语义检索。
+- **全文 RAG**：Open Access PDF/上传文件解析、页码与章节感知切块、DashScope
+  `text-embedding-v4` 向量、pgvector + 关键词混合召回、SiliconFlow
+  `BAAI/bge-reranker-v2-m3` 重排、带 `[E1]` 引用的问答与综述全文证据模式。
 - **知识图谱**：论文、主题、作者、机构/会议、关键词、年份节点及共现/归属/发表关系。
 - **综述生成**：主题上下文构建、代表论文证据表、OpenAI 兼容 LLM 调用、无密钥证据化降级、
   PostgreSQL 历史持久化。
 - **任务调度**：每日定时采集、手动触发采集、索引重建、图谱重建、数据集导出。
 - **离线处理**：论文快照、主题汇总、主题演化、主题知识图谱 CSV、作者合作网络与
   作者-机构数据集导出。
+
+## 全文 RAG
+
+系统在 `rag` schema 中保存文档状态、异步任务、章节切块和 pgvector 向量；RAG
+Worker 使用 RAG-Anything 的 Docling 解析适配器（`raganything==1.4.4`、
+`lightrag-hku==1.4.16`、`docling==2.159.1`），无 PDF 或解析失败时回退到标题+摘要。
+证据检索始终先按当前用户可访问的 `paper_id` 过滤，不依赖模型判断权限。
+
+当前运行配置使用 **DashScope Embedding API（`text-embedding-v4`，1024 维）** 和
+**SiliconFlow Rerank API（`BAAI/bge-reranker-v2-m3`）**。两者可以使用不同账号和
+不同 API Key；Key 只保存在根目录 `.env` 的 `RAG_EMBEDDING_API_KEY` /
+`RAG_RERANK_API_KEY` 中。
+
+工作台进入“LitFlow 文献知识图谱”后可在“智能问答”页签中：
+
+- 查看当前个人库/公共池索引状态；
+- 实时查看索引进度（已完成、成功、失败、处理中、排队和重试），任务运行期间每 2 秒自动同步；
+- 一键为当前范围论文创建索引任务，或上传 PDF/TXT/Markdown；
+- 输入研究问题，查看回答及对应的论文、页码、章节和原文片段。
+
+主要接口：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/v1/rag/status` | 当前范围的索引状态、任务队列、模型与服务信息 |
+| `POST` | `/api/v1/rag/index` | 为指定或当前范围论文创建索引/重建任务 |
+| `POST` | `/api/v1/rag/upload` | 上传 PDF/TXT/Markdown 并创建私有索引任务 |
+| `POST` | `/api/v1/rag/evidence` | 混合召回并返回带页码和原文的证据 |
+| `POST` | `/api/v1/rag/query` | 检索证据、调用 DeepSeek 回答并校验引用 |
+| `DELETE` | `/api/v1/rag/documents/{paper_id}` | 删除指定论文的 RAG 索引 |
+
+命令行运维与评测：
+
+```powershell
+docker compose exec litflow-api python -m app.rag.cli status
+docker compose exec litflow-api python -m app.rag.cli index p-0001 --reindex
+docker compose exec litflow-api python -m app.rag.cli retrieve "Your question" `
+  --paper-id p-0001 --viewer-user-id <user-id> --limit 6
+docker compose exec litflow-api python -m app.rag.cli evaluate `
+  /app/data/eval/rag_eval_cases.jsonl --viewer-user-id <user-id> --limit 6
+```
+
+50 条种子评测集可用 `literature-service/scripts/build_rag_eval_dataset.py` 重新生成；
+详细结果和限制见 `docs/RAG_PoC报告.md`。
 
 ## 采集与调度
 
@@ -288,6 +343,16 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8090/api/v1/admin/reload
 - `SEMANTIC_SCHOLAR_API_KEY`：Semantic Scholar API Key，用于避免匿名公共池限流；
 - `OPENALEX_API_KEY`、`OPENALEX_EMAIL`：可选的 OpenAlex Key 与联系邮箱；
 - `LIVE_SEARCH_*`：实时检索单次/总超时、重试、退避、arXiv 请求间隔和客户端等待上限；
+- `RAG_ENABLED`：总开关；`RAG_PARSER=docling|mineru|pypdf` 控制解析器；
+- `RAG_VECTOR_ONLY`、`RAG_GRAPH_EXTRACTION_ENABLED`：首版使用纯向量模式，
+  图谱抽取开关保留为后续扩展；
+- `RAG_EMBEDDING_PROVIDER=dashscope|openai|tei|hash`、`RAG_EMBEDDING_BASE_URL`、
+  `RAG_EMBEDDING_API_KEY`、`RAG_EMBEDDING_MODEL`、`RAG_EMBEDDING_DIM`：远程向量 API；
+- `RAG_RERANK_PROVIDER=siliconflow|jina|cohere|tei`、`RAG_RERANK_BASE_URL`、
+  `RAG_RERANK_API_KEY`、`RAG_RERANK_MODEL`：远程重排 API；
+- `RAG_CHUNK_TOKENS`、`RAG_CHUNK_OVERLAP`、`RAG_TOP_K`、`RAG_TOP_N`：切块与召回参数；
+- `RAG_MAX_FILE_MB`、`RAG_MAX_PAGES`、`RAG_PARSE_TIMEOUT_SECONDS`、`RAG_ALLOW_PRIVATE_HOSTS`：
+  文件、页数、解析超时与下载 SSRF 限制；
 - `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`：
   覆盖 `llm_config.properties`。
 
@@ -328,9 +393,10 @@ docker compose logs --tail=100 litflow-worker
 | `literature-service/` | FastAPI 服务、Worker、采集/处理模块与测试 |
 | `extensions/deerflow-extension-literature/` | LitFlow 工作台扩展与 Agent 工具 |
 | `branding/` | 品牌化镜像脚本、种子配置、技能副本与 Nginx 入口配置 |
-| `docker-compose.yml` | 工作台、网关、API、Worker、PostgreSQL、Neo4j、Redis 编排 |
-| `data/` | 种子数据、GloVe 子集、演化回退数据与可选原始词向量 |
-| `docs/` | 架构、代码、系统与集成说明，以及历史论文/开题文档 |
+| `literature-service/app/rag/` | RAG 配置、存储、下载、解析、切块、向量、检索、回答与评测 |
+| `docker-compose.yml` | 工作台、网关、API、Worker、RAG Worker、PostgreSQL、Neo4j、Redis 编排；Embedding/Rerank 走远程 API |
+| `data/` | 种子数据、GloVe 子集、演化回退、RAG 评测集与可选原始词向量 |
+| `docs/` | 架构、代码、系统、集成说明与 RAG 规划/PoC 报告 |
 | `output/` | 离线导出产物（运行后生成，已忽略） |
 
 ## 常用运维命令
@@ -338,6 +404,7 @@ docker compose logs --tail=100 litflow-worker
 ```powershell
 docker compose logs -f litflow-api
 docker compose logs -f litflow-worker
+docker compose logs -f litflow-rag-worker
 docker compose logs -f litflow-gateway litflow-frontend
 docker compose restart litflow-gateway litflow-frontend litflow-nginx
 docker compose down

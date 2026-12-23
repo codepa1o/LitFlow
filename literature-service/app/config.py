@@ -64,6 +64,35 @@ class Settings:
     live_search_max_attempts: int
     live_search_backoff_seconds: float
     live_search_arxiv_min_interval_seconds: float
+    rag_enabled: bool
+    rag_parser: str
+    rag_vector_only: bool
+    rag_graph_extraction_enabled: bool
+    rag_storage_dir: Path
+    rag_embedding_provider: str
+    rag_embedding_base_url: str
+    rag_embedding_api_key: str
+    rag_embedding_model: str
+    rag_embedding_dim: int
+    rag_embedding_timeout_seconds: float
+    rag_rerank_enabled: bool
+    rag_rerank_provider: str
+    rag_rerank_base_url: str
+    rag_rerank_api_key: str
+    rag_rerank_model: str
+    rag_rerank_timeout_seconds: float
+    rag_chunk_tokens: int
+    rag_chunk_overlap: int
+    rag_top_k: int
+    rag_top_n: int
+    rag_max_file_mb: int
+    rag_max_pages: int
+    rag_parse_timeout_seconds: int
+    rag_download_timeout_seconds: float
+    rag_job_poll_seconds: float
+    rag_job_max_attempts: int
+    rag_job_retry_base_seconds: float
+    rag_allow_private_hosts: bool
 
     def topic_evolution_path(self) -> Path:
         return self.evolution_path
@@ -154,4 +183,73 @@ def get_settings() -> Settings:
             0.0,
             10.0,
         ),
+        rag_enabled=_env_bool("RAG_ENABLED", False),
+        rag_parser=os.getenv("RAG_PARSER", "docling").strip().lower() or "docling",
+        rag_vector_only=_env_bool("RAG_VECTOR_ONLY", True),
+        rag_graph_extraction_enabled=_env_bool(
+            "RAG_GRAPH_EXTRACTION_ENABLED",
+            False,
+        ),
+        rag_storage_dir=Path(
+            os.getenv("RAG_STORAGE_DIR", root / "rag_storage")
+        ).resolve(),
+        rag_embedding_provider=(
+            os.getenv("RAG_EMBEDDING_PROVIDER", "auto").strip().lower() or "auto"
+        ),
+        rag_embedding_base_url=os.getenv("RAG_EMBEDDING_BASE_URL", "").strip().rstrip("/"),
+        rag_embedding_api_key=os.getenv("RAG_EMBEDDING_API_KEY", "").strip(),
+        rag_embedding_model=(
+            os.getenv("RAG_EMBEDDING_MODEL", "BAAI/bge-m3").strip()
+            or "BAAI/bge-m3"
+        ),
+        rag_embedding_dim=_env_int("RAG_EMBEDDING_DIM", 1024, 64, 4096),
+        rag_embedding_timeout_seconds=_env_float(
+            "RAG_EMBEDDING_TIMEOUT_SECONDS",
+            30.0,
+            2.0,
+            120.0,
+        ),
+        rag_rerank_enabled=_env_bool("RAG_RERANK_ENABLED", True),
+        rag_rerank_provider=(
+            os.getenv("RAG_RERANK_PROVIDER", "tei").strip().lower() or "tei"
+        ),
+        rag_rerank_base_url=os.getenv("RAG_RERANK_BASE_URL", "").strip().rstrip("/"),
+        rag_rerank_api_key=os.getenv("RAG_RERANK_API_KEY", "").strip(),
+        rag_rerank_model=(
+            os.getenv("RAG_RERANK_MODEL", "BAAI/bge-reranker-v2-m3").strip()
+            or "BAAI/bge-reranker-v2-m3"
+        ),
+        rag_rerank_timeout_seconds=_env_float(
+            "RAG_RERANK_TIMEOUT_SECONDS",
+            20.0,
+            2.0,
+            120.0,
+        ),
+        rag_chunk_tokens=_env_int("RAG_CHUNK_TOKENS", 800, 200, 2000),
+        rag_chunk_overlap=_env_int("RAG_CHUNK_OVERLAP", 100, 0, 400),
+        rag_top_k=_env_int("RAG_TOP_K", 20, 5, 100),
+        rag_top_n=_env_int("RAG_TOP_N", 6, 1, 20),
+        rag_max_file_mb=_env_int("RAG_MAX_FILE_MB", 80, 5, 500),
+        rag_max_pages=_env_int("RAG_MAX_PAGES", 300, 1, 2000),
+        rag_parse_timeout_seconds=_env_int(
+            "RAG_PARSE_TIMEOUT_SECONDS",
+            180,
+            10,
+            1800,
+        ),
+        rag_download_timeout_seconds=_env_float(
+            "RAG_DOWNLOAD_TIMEOUT_SECONDS",
+            30.0,
+            3.0,
+            180.0,
+        ),
+        rag_job_poll_seconds=_env_float("RAG_JOB_POLL_SECONDS", 3.0, 0.5, 60.0),
+        rag_job_max_attempts=_env_int("RAG_JOB_MAX_ATTEMPTS", 8, 1, 20),
+        rag_job_retry_base_seconds=_env_float(
+            "RAG_JOB_RETRY_BASE_SECONDS",
+            15.0,
+            1.0,
+            600.0,
+        ),
+        rag_allow_private_hosts=_env_bool("RAG_ALLOW_PRIVATE_HOSTS", False),
     )

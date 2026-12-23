@@ -136,6 +136,7 @@ def _user_prompt(
     focus: str,
     style: str,
     rows: list[dict[str, Any]],
+    fulltext_evidence: list[dict[str, Any]] | None = None,
 ) -> str:
     lines = [
         f"研究主题：{topic}",
@@ -162,6 +163,28 @@ def _user_prompt(
         if abstract:
             lines.append(f"  摘要：{abstract}")
         lines.append("")
+    if fulltext_evidence:
+        lines.append("全文证据片段（引用时仍使用论文编号 [S1]、[S2] 等）：")
+        for item in fulltext_evidence:
+            meta_parts: list[str] = []
+            if item.get("pageStart"):
+                page = f"p.{item['pageStart']}"
+                if item.get("pageEnd") and item["pageEnd"] != item["pageStart"]:
+                    page += f"-{item['pageEnd']}"
+                meta_parts.append(page)
+            if item.get("section"):
+                meta_parts.append(f"章节：{item['section']}")
+            if item.get("subsection"):
+                meta_parts.append(str(item["subsection"]))
+            suffix = f"（{'；'.join(meta_parts)}）" if meta_parts else ""
+            quote = clean_text(item.get("quote"))
+            if len(quote) > 1400:
+                quote = quote[:1400] + "…"
+            lines.append(
+                f"[{item.get('refId')}] {item.get('title') or '未命名论文'}{suffix}"
+            )
+            lines.append(f"  原文：{quote}")
+            lines.append("")
     lines.append("请基于以上证据生成 JSON 结构化综述，引用标记必须与 refId 对应。")
     return "\n".join(lines).strip()
 
@@ -322,6 +345,12 @@ async def _chat_completion(config: LlmConfig, system_prompt: str, user_prompt: s
     return str(content or "")
 
 
+async def chat_completion(config: LlmConfig, system_prompt: str, user_prompt: str) -> str:
+    """供 RAG 问答复用的 LLM 调用入口。"""
+
+    return await _chat_completion(config, system_prompt, user_prompt)
+
+
 async def generate_survey(
     dataset: LiteratureDataset,
     llm: LlmConfig,
@@ -330,6 +359,7 @@ async def generate_survey(
     k: int = 8,
     focus: str = "",
     style: str = "comprehensive",
+    fulltext_evidence: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     cleaned_topic = clean_text(topic)
     k = max(1, min(k, 15))
@@ -338,11 +368,48 @@ async def generate_survey(
     context = dataset.build_context(cleaned_topic, k)
     papers = context["papers"]
     rows = evidence_rows(papers)
-    user_prompt = _user_prompt(cleaned_topic, clean_text(focus), clean_text(style), rows)
+    enriched_evidence: list[dict[str, Any]] = []
+    row_by_paper = {str(row.get("id") or ""): row for row in rows if row.get("id")}
+    for item in (fulltext_evidence or [])[:20]:
+        if not isinstance(item, dict):
+            continue
+        paper_id = str(item.get("paperId") or item.get("paper_id") or "").strip()
+        row = row_by_paper.get(paper_id)
+        if row is None and paper_id:
+            row = {
+                "refId": f"S{len(rows) + 1}",
+                "id": paper_id,
+                "title": item.get("title") or "",
+                "year": item.get("year"),
+                "authors": item.get("authors") or "",
+                "venue": item.get("venue") or "",
+                "source": "",
+                "url": item.get("url") or item.get("pdfUrl") or "",
+                "citations": item.get("citations") or 0,
+                "topicName": "",
+                "abstractSnippet": "",
+            }
+            rows.append(row)
+            row_by_paper[paper_id] = row
+        if row is None:
+            continue
+        enriched_evidence.append(
+            {
+                **item,
+                "refId": row["refId"],
+            }
+        )
+    user_prompt = _user_prompt(
+        cleaned_topic,
+        clean_text(focus),
+        clean_text(style),
+        rows,
+        enriched_evidence,
+    )
     system_prompt = _system_prompt()
     error = ""
     dry_run = True
-    if not papers:
+    if not rows:
         structured = _evidence_only_structure(
             cleaned_topic, rows, "未检索到代表论文，无法展开综述。"
         )
@@ -356,6 +423,8 @@ async def generate_survey(
             "promptForCopy": user_prompt,
             "structured": structured,
             "papers": rows,
+            "fulltextEvidence": enriched_evidence,
+            "ragAugmented": bool(enriched_evidence),
         }
     if not llm.configured:
         structured = _evidence_only_structure(
@@ -376,6 +445,8 @@ async def generate_survey(
             "promptForCopy": user_prompt,
             "structured": structured,
             "papers": rows,
+            "fulltextEvidence": enriched_evidence,
+            "ragAugmented": bool(enriched_evidence),
         }
     try:
         raw = await _chat_completion(llm, system_prompt, user_prompt)
@@ -420,4 +491,6 @@ async def generate_survey(
         "promptForCopy": user_prompt,
         "structured": structured,
         "papers": rows,
+        "fulltextEvidence": enriched_evidence,
+        "ragAugmented": bool(enriched_evidence),
     }

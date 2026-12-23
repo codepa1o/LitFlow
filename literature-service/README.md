@@ -17,6 +17,8 @@
 | `app/processing/` | GloVe 子集、快照、作者网络、数据集/图谱导出与离线 CLI |
 | `app/history.py` | 综述历史记录 |
 | `app/survey.py` | 证据上下文构建、OpenAI 兼容 LLM 调用、Markdown 渲染 |
+| `app/rag/` | 全文 RAG：PDF 下载、RAG-Anything/Docling 解析、章节感知切块、DashScope/OpenAI 兼容向量、pgvector 混合召回、SiliconFlow/Jina/Cohere rerank、证据问答与离线评测 |
+| `app/rag_worker.py` | RAG 异步索引 Worker：任务认领、重试、恢复、摘要降级、删除与重建 |
 
 ## HTTP API
 
@@ -45,6 +47,29 @@
 | `POST` | `/api/v1/survey-draft` | 生成综述并可选写入 PostgreSQL |
 | `GET` | `/api/v1/surveys` | 当前用户综述历史列表（Bearer 身份令牌隔离） |
 | `GET` | `/api/v1/surveys/{id}` | 读取综述详情 |
+
+### 全文 RAG
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/v1/rag/status` | 当前用户或公共范围的索引与任务状态 |
+| `POST` | `/api/v1/rag/index` | 为指定/当前范围论文创建索引或重建任务（202） |
+| `POST` | `/api/v1/rag/upload` | 上传 PDF/TXT/Markdown 并创建私有文献与索引任务（202） |
+| `POST` | `/api/v1/rag/evidence` | 向量 + 关键词召回、rerank 后返回页码级证据 |
+| `POST` | `/api/v1/rag/query` | 基于证据调用 DeepSeek 回答，后端校验 `[E#]` 引用 |
+| `DELETE` | `/api/v1/rag/documents/{paper_id}` | 删除论文 RAG 文档与向量索引 |
+
+`/api/v1/rag/status` 的 `jobs.progress` 按每篇论文最近一次索引任务汇总
+`total`、`completed`、`succeeded`、`failed`、`running`、`queued`、`retryWait`
+和 `active`；工作台在任务运行期间每 2 秒轮询并实时显示进度。
+
+RAG 证据位于 PostgreSQL 独立 `rag` schema，包含 `rag.documents`、`rag.jobs`
+和 `rag.chunks`（含 `page_start`、`page_end`、`section`、字符区间与 `vector(1024)`）。
+外部调用必须沿用现有 Bearer 身份，检索前按用户文献库范围过滤。
+
+当前默认使用 DashScope `text-embedding-v4`（1024 维）和 SiliconFlow
+`BAAI/bge-reranker-v2-m3` 远程 API，本地不再需要 `litflow-embedding` /
+`litflow-reranker` 模型容器；API Key 通过 `.env` 注入。
 
 ### 采集与任务
 
@@ -111,6 +136,19 @@ docker compose logs -f litflow-worker
 Worker 通过 PostgreSQL `literature_ingest_runs` 队列串行消费任务，支持 `ingest`、
 `rebuild_index`、`rebuild_graph`、`export` 四类任务。默认每天 03:00（Asia/Shanghai）
 创建一次定时采集任务；Worker 重启时会将超过 30 分钟仍处于 `running` 的中断任务重新排队。
+
+`litflow-rag-worker` 使用独立 `Dockerfile.rag` 镜像消费 `rag.jobs`，支持
+`index_document`（payload `force=true` 表示重建）和 `delete_document`。Docling、
+RAG-Anything 与 PyTorch 等重依赖只在 RAG Worker 镜像中安装，不进入轻量 API 镜像。
+运维与评测命令：
+
+```powershell
+docker compose exec litflow-api python -m app.rag.cli status
+docker compose exec litflow-api python -m app.rag.cli retrieve "query" `
+  --paper-id <paper-id> --viewer-user-id <user-id> --limit 6
+docker compose exec litflow-api python -m app.rag.cli evaluate `
+  /app/data/eval/rag_eval_cases.jsonl --viewer-user-id <user-id> --limit 6
+```
 
 ## 离线处理与导出
 
