@@ -78,6 +78,28 @@ function replaceAll(text, replacements) {
   return output;
 }
 
+// 仅缩短新对话介绍，保留原有标题、输入提示和快捷功能。
+function simplifyGreeting(content, chinese) {
+  const intro = chinese
+    ? "欢迎使用 LitFlow，查找文献、分析数据，探索你的研究问题。"
+    : "Welcome to LitFlow. Find papers, analyze data, and explore your research questions.";
+  let matched = false;
+  const result = content.replace(
+    /(["'`])((?:(?!\1)[^\\\r\n]|\\.)*)\1/g,
+    (literal, quote, value) => {
+      if (chinese ? /欢迎使用.*超级智能体/.test(value) : /welcome to .*super agent/i.test(value)) {
+        matched = true;
+        return quote + intro + quote;
+      }
+      return literal;
+    },
+  );
+  if (chinese && !matched && !result.includes(intro)) {
+    console.warn("[litflow-brand] 未找到新对话欢迎段落，请检查基础镜像的中文文案");
+  }
+  return result;
+}
+
 async function patchFile(filePath) {
   const relative = path.relative(projectRoot, filePath).replaceAll("\\", "/");
   const extension = path.extname(filePath).toLowerCase();
@@ -94,6 +116,17 @@ async function patchFile(filePath) {
   }
 
   if (relative === "src/app/layout.tsx") {
+    // 仅在新对话路由调整欢迎说明的样式，不替换宿主组件。
+    if (!content.includes('from "./litflow-new-chat"')) {
+      if (!content.includes("</body>")) {
+        console.warn("[litflow-brand] 未定位到布局 body，跳过新对话间距调整");
+      } else {
+        content = content.replace("</body>", "<LitFlowNewChat />\n      </body>");
+        const firstImport = content.search(/^import\s/m);
+        const at = firstImport < 0 ? content.length : firstImport;
+        content = content.slice(0, at) + 'import LitFlowNewChat from "./litflow-new-chat";\n' + content.slice(at);
+      }
+    }
     content = replaceAll(content, [
       [
         'description: "A LangChain-based framework for building super agents.",',
@@ -111,6 +144,7 @@ async function patchFile(filePath) {
   }
 
   if (relative === "src/core/i18n/locales/zh-CN.ts") {
+    content = simplifyGreeting(content, true);
     content = replaceAll(content, [
       ['leadAgent: "默认智能体"', 'leadAgent: "LitFlow"'],
       [
@@ -125,6 +159,7 @@ async function patchFile(filePath) {
   }
 
   if (relative === "src/core/i18n/locales/en-US.ts") {
+    content = simplifyGreeting(content, false);
     content = replaceAll(content, [
       ['leadAgent: "Default agent"', 'leadAgent: "LitFlow"'],
       [
