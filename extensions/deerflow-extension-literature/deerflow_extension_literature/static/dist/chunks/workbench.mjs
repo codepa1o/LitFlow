@@ -467,6 +467,11 @@ export function mountLiteratureWorkbench(root, context) {
     evolution = null;
     evolutionError = "";
     graphData = null;
+    graphQueryInput.value = "";
+    graphTopicSelect.value = "";
+    graphSubmit.disabled = graphReset.disabled = false;
+    graphLegend.replaceChildren();
+    graphDetail.replaceChildren();
     graphLoading = false;
     graphGeneration += 1;
     searchGeneration += 1;
@@ -1147,7 +1152,7 @@ export function mountLiteratureWorkbench(root, context) {
       make("h3", { text: l("知识图谱探索", "Knowledge graph explorer") }),
       make("p", {
         text: l(
-          "围绕主题查看代表论文、作者与主题演化关联。点击节点查看证据详情。",
+          "选择主题或输入关键词，点击节点查看关联论文和作者。",
           "Inspect representative papers, authors and topic relationships. Select a node for details.",
         ),
       }),
@@ -1164,13 +1169,19 @@ export function mountLiteratureWorkbench(root, context) {
     attrs: {
       type: "search",
       maxlength: "300",
-      placeholder: l("筛选主题、论文关键词或作者…", "Filter by topic, keyword or author…"),
+      placeholder: l("输入主题或论文关键词…", "Enter a topic or paper keyword…"),
       "aria-label": l("图谱筛选", "Graph filter"),
     },
   });
   const graphSubmit = make("button", { className: "lit-button primary", attrs: { type: "submit" } });
   graphSubmit.append(icon("graph", 16), make("span", { text: l("探索图谱", "Explore") }));
-  graphForm.append(graphTopicSelect, graphQueryInput, graphSubmit);
+  const graphReset = make("button", { className: "lit-button", text: l("重置", "Reset"), attrs: { type: "button" } });
+  graphReset.addEventListener("click", () => {
+    graphTopicSelect.value = "";
+    graphQueryInput.value = "";
+    void runGraph();
+  }, { signal: lifecycle });
+  graphForm.append(graphTopicSelect, graphQueryInput, graphSubmit, graphReset);
   const graphBody = make("div", { className: "graph-layout" });
   const graphCard = make("div", { className: "graph-card" });
   const graphLegend = make("div", { className: "graph-legend" });
@@ -1204,15 +1215,37 @@ export function mountLiteratureWorkbench(root, context) {
     { signal: lifecycle },
   );
 
+  const graphTypes = {
+    topic: { color: "#6366f1", label: l("主题", "Topic") },
+    paper: { color: "#0d9488", label: l("论文", "Paper") },
+    author: { color: "#d97706", label: l("作者", "Author") },
+  };
+  let compactGraph = true;
+
+  function graphLink(node, relation) {
+    const button = make("button", { className: "graph-link", attrs: { type: "button" } }, [
+      make("span", { className: "legend-dot", style: { background: graphTypes[node.type]?.color } }),
+      make("span", { text: node.label || node.id }),
+      make("small", { text: relation }),
+    ]);
+    button.addEventListener("click", () => {
+      // 关联列表覆盖本次查询的所有节点，选择未显示的节点时自动切到完整视图。
+      if (![...graphCanvas.querySelectorAll(".graph-node")].some((el) => el.dataset.id === node.id)) {
+        compactGraph = false;
+        renderGraph();
+      }
+      selectGraphNode(node.id);
+      graphDetail.querySelector("h4")?.focus({ preventScroll: true });
+    });
+    return button;
+  }
+
   function renderGraphPlaceholder() {
+    const topics = graphData.nodes.filter((node) => node.type === "topic");
     graphDetail.replaceChildren(
-      make("div", { className: "detail-empty" }, [
-        icon("graph", 28),
-        make("h4", { text: l("选择一个节点", "Select a node") }),
-        make("p", {
-          text: l("点击图中的主题、论文或作者，可查看它的元数据与来源链接。", "Choose a topic, paper or author node to inspect its metadata and source link."),
-        }),
-      ]),
+      make("h4", { text: l("从主题开始", "Start with a topic") }),
+      make("p", { className: "graph-hint", text: l("选择下方主题或图中节点，查看直接关联。篇数为主题下的论文总量。", "Choose a topic or node to see its connections. Counts include all papers in each topic.") }),
+      ...topics.map((node) => graphLink(node, node.meta?.paperCount == null ? "" : numberFormat.format(node.meta.paperCount) + l(" 篇", " papers"))),
     );
   }
 
@@ -1221,7 +1254,7 @@ export function mountLiteratureWorkbench(root, context) {
     const topics = nodes.filter((node) => node.type === "topic");
     const others = nodes.filter((node) => node.type !== "topic");
     topics.forEach((node, index) => {
-      const angle = -Math.PI / 2 + (index * Math.PI * 2) / Math.max(1, topics.length);
+      const angle = (topics.length === 2 ? 0 : -Math.PI / 2) + (index * Math.PI * 2) / topics.length;
       positions.set(node.id, {
         x: width / 2 + Math.cos(angle) * width * 0.32,
         y: height / 2 + Math.sin(angle) * height * 0.31,
@@ -1323,7 +1356,7 @@ export function mountLiteratureWorkbench(root, context) {
     const maxX = Math.max(...points.map((point) => point.x));
     const minY = Math.min(...points.map((point) => point.y));
     const maxY = Math.max(...points.map((point) => point.y));
-    const marginX = 58;
+    const marginX = 100;
     const marginY = 46;
     const scaleX = (width - marginX * 2) / Math.max(1, maxX - minX);
     const scaleY = (height - marginY * 2) / Math.max(1, maxY - minY);
@@ -1347,6 +1380,7 @@ export function mountLiteratureWorkbench(root, context) {
     if (svg) {
       svg.querySelectorAll(".graph-node").forEach((element) => {
         const id = element.getAttribute("data-id");
+        element.setAttribute("aria-pressed", String(id === nodeId));
         element.classList.toggle("selected", id === nodeId);
         element.classList.toggle("dim", !connected.has(id));
         element.classList.toggle("highlight", connected.has(id) && id !== nodeId);
@@ -1362,17 +1396,17 @@ export function mountLiteratureWorkbench(root, context) {
 
   function renderGraphDetail(node) {
     graphDetail.replaceChildren();
-    const typeLabel =
-      node.type === "topic"
-        ? l("研究主题", "Research topic")
-        : node.type === "paper"
-          ? l("论文", "Paper")
-          : l("作者", "Author");
+    const type = graphTypes[node.type];
+    const back = make("button", { className: "graph-back", text: l("← 返回主题列表", "← Back to topics"), attrs: { type: "button" } });
+    back.addEventListener("click", () => {
+      renderGraph();
+      graphDetail.querySelector("button")?.focus({ preventScroll: true });
+    });
     const badge = make("div", { className: "detail-type" }, [
-      make("span", { className: "legend-dot", style: { background: node.color || "#94a3b8" } }),
-      make("span", { text: typeLabel }),
+      make("span", { className: "legend-dot", style: { background: type?.color } }),
+      make("span", { text: type?.label || node.type }),
     ]);
-    graphDetail.append(badge, make("h4", { text: node.label || node.id }));
+    graphDetail.append(back, badge, make("h4", { text: node.label || node.id, attrs: { tabindex: "-1" } }));
     const meta = node.meta || {};
     const list = make("dl", { className: "detail-list" });
     const addRow = (label, value) => {
@@ -1407,27 +1441,56 @@ export function mountLiteratureWorkbench(root, context) {
       link.append(icon("external", 15), make("span", { text: l("打开论文来源", "Open paper source") }));
       graphDetail.append(link);
     }
+    const links = make("div", { className: "graph-links" });
+    for (const edge of graphData.edges || []) {
+      if (edge.source !== node.id && edge.target !== node.id) continue;
+      const other = graphData.nodes.find((item) => item.id === (edge.source === node.id ? edge.target : edge.source));
+      if (!other) continue;
+      const relation = edge.type === "topic-topic"
+        ? l("相似度 ", "Similarity ") + Number(edge.weight).toFixed(2)
+        : graphTypes[other.type]?.label || edge.label;
+      links.append(graphLink(other, relation));
+    }
+    graphDetail.append(make("strong", { text: l("本次图谱中的关联", "Connections in this result") + " · " + links.childElementCount }), links);
+  }
+
+  // 保留服务端的代表论文排序，精简视图只画每个主题的前两篇，完整数据仍供详情导航使用。
+  function compactResult(nodes, edges) {
+    const ids = new Set(nodes.filter((node) => node.type === "topic").map((node) => node.id));
+    if (!ids.size) return { nodes, edges };
+    const counts = new Map();
+    for (const edge of edges) {
+      if (edge.type !== "topic-paper") continue;
+      const count = counts.get(edge.source) || 0;
+      if (count >= 2) continue;
+      counts.set(edge.source, count + 1);
+      ids.add(edge.target);
+    }
+    return {
+      nodes: nodes.filter((node) => ids.has(node.id)),
+      edges: edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target)),
+    };
   }
 
   function renderGraph() {
     graphCanvas.replaceChildren();
-    if (!graphData) {
-      graphCanvas.append(emptyState(l("暂无图谱数据", "No graph data"), l("输入主题或关键词开始探索。", "Choose a topic or query to explore.")));
-      return;
-    }
-    const { nodes = [], edges = [] } = graphData;
-    if (!nodes.length) {
+    graphLegend.replaceChildren();
+    graphDetail.replaceChildren();
+    const allNodes = graphData?.nodes || [];
+    const allEdges = graphData?.edges || [];
+    if (!allNodes.length) {
       graphCanvas.append(emptyState(l("没有匹配的图谱节点", "No matching graph nodes"), l("尝试换一个关键词或选择其他主题。", "Try another keyword or topic.")));
-      renderGraphPlaceholder();
       return;
     }
+    const reduced = compactResult(allNodes, allEdges);
+    const { nodes, edges } = compactGraph ? reduced : { nodes: allNodes, edges: allEdges };
     const width = 860;
     const height = 520;
     const positions = layoutGraph(nodes, edges, width, height);
     const svg = svgNode("svg", {
       viewBox: `0 0 ${width} ${height}`,
       class: "graph-svg",
-      role: "img",
+      role: "group",
       "aria-label": l("主题、论文和作者关系图", "Topic, paper and author relation graph"),
     });
     const edgeLayer = svgNode("g", { class: "graph-edges" });
@@ -1461,12 +1524,13 @@ export function mountLiteratureWorkbench(root, context) {
         transform: `translate(${point.x.toFixed(2)} ${point.y.toFixed(2)})`,
         tabindex: "0",
         role: "button",
-        "aria-label": `${node.type}: ${node.label}`,
+        "aria-label": `${graphTypes[node.type]?.label || node.type}: ${node.label}`,
+        "aria-pressed": "false",
       });
       group.append(
         svgNode("circle", {
           r: radius,
-          fill: node.color || "#94a3b8",
+          fill: graphTypes[node.type]?.color || "#94a3b8",
           stroke: "var(--card, #ffffff)",
           "stroke-width": node.type === "topic" ? 2.5 : 1.8,
         }),
@@ -1475,9 +1539,9 @@ export function mountLiteratureWorkbench(root, context) {
       const label = svgNode(
         "text",
         {
-          x: node.type === "topic" ? 0 : radius + 5,
+          x: node.type === "topic" ? 0 : (point.x > width / 2 ? -1 : 1) * (radius + 5),
           y: node.type === "topic" ? radius + 17 : 3.5,
-          "text-anchor": node.type === "topic" ? "middle" : "start",
+          "text-anchor": node.type === "topic" ? "middle" : point.x > width / 2 ? "end" : "start",
           class: `graph-label label-${node.type}`,
         },
         truncate(labelText, node.type === "topic" ? 16 : 30),
@@ -1485,7 +1549,7 @@ export function mountLiteratureWorkbench(root, context) {
       group.append(label);
       const title = svgNode("title", {}, node.label || node.id);
       group.append(title);
-      group.addEventListener("click", () => selectGraphNode(node.id), { signal: lifecycle });
+      group.addEventListener("click", () => selectGraphNode(node.id));
       group.addEventListener(
         "keydown",
         (event) => {
@@ -1494,30 +1558,35 @@ export function mountLiteratureWorkbench(root, context) {
             selectGraphNode(node.id);
           }
         },
-        { signal: lifecycle },
       );
       nodeLayer.append(group);
     }
     svg.append(nodeLayer);
     graphCanvas.append(svg);
-    graphLegend.replaceChildren(
-      ...[
-        { color: "#FF6B6B", text: l("研究主题", "Topic") },
-        { color: "#4ECDC4", text: l("论文", "Paper") },
-        { color: "#94a3b8", text: l("作者", "Author") },
-      ].map((item) =>
-        make("span", { className: "legend-inline" }, [
-          make("span", { className: "legend-dot", style: { background: item.color } }),
-          make("span", { text: item.text }),
-        ]),
-      ),
-    );
-    const stats = graphData.stats || {};
-    const statStrip = make("div", { className: "graph-stat-strip" }, [
-      make("span", { text: l(`${stats.nodes || nodes.length} 个节点`, `${stats.nodes || nodes.length} nodes`) }),
-      make("span", { text: l(`${stats.edges || edges.length} 条关系`, `${stats.edges || edges.length} edges`) }),
-    ]);
-    graphLegend.append(statStrip);
+    for (const [key, type] of Object.entries(graphTypes)) {
+      const count = nodes.filter((node) => node.type === key).length;
+      if (count) graphLegend.append(make("span", { className: "legend-inline" }, [
+        make("span", { className: "legend-dot", style: { background: type.color } }),
+        make("span", { text: type.label + " " + count }),
+      ]));
+    }
+    if (reduced.nodes.length < allNodes.length) {
+      const toggle = make("button", {
+        className: "graph-toggle",
+        text: compactGraph ? l("展开全部节点", "Show all nodes") : l("精简视图", "Simplify"),
+        attrs: { type: "button", "aria-expanded": String(!compactGraph) },
+      });
+      toggle.addEventListener("click", () => {
+        compactGraph = !compactGraph;
+        renderGraph();
+        graphLegend.querySelector("button")?.focus({ preventScroll: true });
+      });
+      graphLegend.append(toggle);
+    }
+    const hint = compactGraph && reduced.nodes.length < allNodes.length
+      ? l("每个主题最多显示 2 篇代表论文。展开可查看本次查询的全部节点。", "Up to two papers per topic. Expand for all returned nodes.")
+      : l("仅显示本次查询的代表性节点。", "Showing representative nodes for this query.");
+    graphCanvas.append(make("p", { className: "graph-hint", text: hint + (edges.some((edge) => edge.type === "topic-topic") ? l(" 虚线表示主题演化相似度。", " Dashed lines indicate topic trend similarity.") : "") }));
     renderGraphPlaceholder();
   }
 
@@ -1526,7 +1595,11 @@ export function mountLiteratureWorkbench(root, context) {
     const generation = ++graphGeneration;
     const requestScope = activeScope;
     graphLoading = true;
-    graphSubmit.disabled = true;
+    graphSubmit.disabled = graphReset.disabled = true;
+    graphLegend.replaceChildren();
+    graphDetail.replaceChildren();
+    graphData = null;
+    compactGraph = true;
     graphCanvas.replaceChildren(loadingCards(1));
     const topicRaw = graphTopicSelect.value;
     const payload = {
@@ -1554,7 +1627,7 @@ export function mountLiteratureWorkbench(root, context) {
     } finally {
       if (active() && generation === graphGeneration) {
         graphLoading = false;
-        graphSubmit.disabled = false;
+        graphSubmit.disabled = graphReset.disabled = false;
       }
     }
   }

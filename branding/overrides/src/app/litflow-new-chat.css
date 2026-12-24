@@ -1,0 +1,11 @@
+/* 只调整新对话欢迎说明的留白及可读性，其他组件继续使用宿主样式。 */
+.lf-chat-intro {
+  display: block;
+  max-width: 38rem;
+  margin-inline: auto;
+  margin-block: 10px 20px;
+  line-height: 1.8;
+  text-align: center;
+  text-wrap: pretty;
+  overflow-wrap: break-word;
+}

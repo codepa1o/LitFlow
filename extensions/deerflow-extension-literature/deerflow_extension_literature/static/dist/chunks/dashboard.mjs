@@ -123,20 +123,21 @@ function barChart(items, options) {
   if (!values.length) return emptyChart(options.empty || "当前筛选范围暂无数据");
   const width = 560;
   const height = 224;
-  const margin = { left: 34, right: 12, top: 18, bottom: 34 };
+  const margin = { left: 44, right: 16, top: 22, bottom: 34 };
   const plotW = width - margin.left - margin.right;
   const plotH = height - margin.top - margin.bottom;
   const max = Math.max(...values.map((item) => Number(item[valueKey] || 0)), 1);
   const node = svg("svg", { viewBox: "0 0 " + width + " " + height, class: "dash-svg", role: "img", "aria-label": options.title || "distribution chart" });
-  for (let tick = 0; tick <= 4; tick++) {
-    const y = margin.top + plotH - (plotH * tick) / 4;
+  const tickCount = Math.min(4, max);
+  for (let tick = 0; tick <= tickCount; tick++) {
+    const y = margin.top + plotH - (plotH * tick) / tickCount;
     node.append(
       svg("line", { x1: margin.left, x2: width - margin.right, y1: y, y2: y, class: "dash-gridline" }),
-      svg("text", { x: margin.left - 8, y: y + 4, "text-anchor": "end", class: "dash-axis-text" }, String(Math.round((max * tick) / 4))),
+      svg("text", { x: margin.left - 8, y: y + 4, "text-anchor": "end", class: "dash-axis-text" }, String(Math.round((max * tick) / tickCount))),
     );
   }
   const slot = plotW / values.length;
-  const barWidth = Math.max(8, Math.min(30, slot * 0.58));
+  const barWidth = Math.max(1, Math.min(30, slot * 0.58));
   values.forEach((item, index) => {
     const value = Number(item[valueKey] || 0);
     const barHeight = Math.max(3, (value / max) * plotH);
@@ -162,12 +163,12 @@ function barChart(items, options) {
       class: "dash-bar",
       style: "--bar-delay: " + Math.min(index * 22, 360) + "ms",
     }));
-    if (values.length <= 12 || index % 2 === 0) {
+    if (values.length <= 12 || index % Math.ceil(values.length / 12) === 0) {
       group.append(svg("text", { x: x + barWidth / 2, y: y - 6, "text-anchor": "middle", class: "dash-bar-value" }, String(value)));
     }
     const label = String(item[labelKey] || "");
     const stride = Math.ceil(values.length / 9);
-    if (index % stride === 0 || index === values.length - 1) {
+    if (index === values.length - 1 || (index % stride === 0 && index + stride < values.length)) {
       group.append(svg("text", { x: x + barWidth / 2, y: height - 10, "text-anchor": "middle", class: "dash-axis-text" }, label.length > 8 ? label.slice(-8) : label));
     }
     node.append(group);
@@ -181,7 +182,7 @@ function donutChart(topics, total, options = {}) {
   const selectable = typeof options.onSelect === "function";
   const radius = 62;
   const circumference = 2 * Math.PI * radius;
-  const ring = svg("svg", { viewBox: "0 0 176 176", class: "dash-donut", role: "img", "aria-label": "topic distribution" });
+  const ring = svg("svg", { viewBox: "0 0 176 176", class: "dash-donut", role: "group", "aria-label": options.title });
   ring.append(svg("circle", { cx: 88, cy: 88, r: radius, fill: "none", stroke: "currentColor", "stroke-width": 22, class: "dash-donut-track" }));
   let offset = 0;
   for (const topic of topics) {
@@ -216,7 +217,7 @@ function donutChart(topics, total, options = {}) {
     ring.append(segment);
     offset += fraction * circumference;
   }
-  ring.append(svg("text", { x: 88, y: 84, "text-anchor": "middle", class: "dash-donut-number" }, String(total)), svg("text", { x: 88, y: 103, "text-anchor": "middle", class: "dash-donut-caption" }, "PAPERS"));
+  ring.append(svg("text", { x: 88, y: 84, "text-anchor": "middle", class: "dash-donut-number" }, String(total)), svg("text", { x: 88, y: 103, "text-anchor": "middle", class: "dash-donut-caption" }, options.unit || "PAPERS"));
   const legend = make("div", { className: "dash-legend" });
   for (const topic of topics) {
     const selected = options.selectedId === topic.id;
@@ -1313,9 +1314,8 @@ export function createAnalyticsDashboard(options) {
     return rootNode instanceof ShadowRoot ? rootNode : document.body;
   }
 
-  const titleSubtitle = make("p", { text: l("从个人文献库中实时汇聚主题、影响力、合作网络与研究热点。", "A live view of topics, impact, collaboration and emerging terms in your library.") });
+  const titleSubtitle = make("p");
   const titleBlock = make("div", { className: "dash-command-title" }, [
-    make("span", { className: "dash-eyebrow" }, [icon("sparkles", 14), make("span", { text: l("RESEARCH PULSE", "RESEARCH PULSE") })]),
     make("h3", { text: l("研究数据总览", "Research overview") }),
     titleSubtitle,
   ]);
@@ -1332,9 +1332,7 @@ export function createAnalyticsDashboard(options) {
   topicFilter.append(make("option", { text: l("全部研究主题", "All topics"), attrs: { value: "" } }));
   const rangeFilter = make("select", { className: "lit-select dash-filter", attrs: { "aria-label": l("筛选发表年份", "Filter by publication years") } });
   rangeFilter.append(make("option", { text: l("全部发表年份", "All publication years"), attrs: { value: "all" } }), make("option", { text: l("近三年发表", "Last 3 years"), attrs: { value: "3" } }), make("option", { text: l("近五年发表", "Last 5 years"), attrs: { value: "5" } }));
-  const filterLabel = (text) => make("label", { className: "dash-filter-field" }, [make("span", { text }), topicFilter]);
   const rangeField = make("label", { className: "dash-filter-field" }, [make("span", { text: l("发表时间", "Published") }), rangeFilter]);
-  topicFilter.remove();
   const filterWrap = make("div", { className: "dash-filters" }, [
     make("label", { className: "dash-filter-field" }, [make("span", { text: l("研究主题", "Topic") }), topicFilter]),
     rangeField,
@@ -1343,8 +1341,24 @@ export function createAnalyticsDashboard(options) {
   const refreshLabel = make("span", { text: l("立即刷新", "Refresh") });
   const refreshBtn = make("button", { className: "dash-control-btn primary", attrs: { type: "button", title: l("重新分析当前文献库", "Recompute the current library") } }, [refreshIcon, refreshLabel]);
   const toggle = make("button", { className: "dash-auto-toggle is-on", attrs: { type: "button", "aria-pressed": "true" } }, [make("span", { className: "dash-toggle-dot" }), make("span", { text: l("自动刷新 8s", "Auto 8s") })]);
+  const resetFilters = make("button", {
+    className: "dash-control-btn", text: l("清除筛选", "Clear filters"),
+    attrs: { type: "button", hidden: true },
+  });
+  resetFilters.addEventListener("click", () => {
+    filters.topic_id = filters.from_year = null;
+    topicFilter.value = "";
+    rangeFilter.value = "all";
+    disposeNetworkControllers();
+    void load(true);
+  }, { signal });
+  filterWrap.append(resetFilters);
   const commandBottom = make("div", { className: "dash-command-bottom" }, [filterWrap, make("div", { className: "dash-controls" }, [refreshBtn, toggle])]);
-  const command = make("section", { className: "dash-command" }, [make("span", { className: "dash-orb one" }), make("span", { className: "dash-orb two" }), commandTop, commandBottom]);
+  const usageHint = make("p", { className: "dash-usage-hint", text: l(
+    "使用提示：选择主题或发表时间可筛选下方统计，展开下方分组可查看更多分析。",
+    "Tip: Select a topic or publication range to filter the statistics. Expand the sections below for more analysis.",
+  ) });
+  const command = make("section", { className: "dash-command" }, [commandTop, commandBottom, usageHint]);
   const notice = make("div", { className: "dash-notice", attrs: { hidden: true, role: "alert" } });
   const content = make("div", { className: "dash-content" });
   root.append(command, notice, content);
@@ -1380,8 +1394,9 @@ export function createAnalyticsDashboard(options) {
   }
 
   function selectTopic(topicId) {
-    const normalized = topicId === null || topicId === undefined ? null : Number(topicId);
-    if (normalized === filters.topic_id) return;
+    const selected = topicId == null ? null : Number(topicId);
+    const normalized = selected === filters.topic_id ? null : selected;
+    disposeNetworkControllers();
     filters.topic_id = normalized;
     topicFilter.value = normalized === null ? "" : String(normalized);
     void load(true);
@@ -1389,45 +1404,69 @@ export function createAnalyticsDashboard(options) {
 
   function render(dataValue) {
     const isPublic = dataValue.scope === "public";
-    titleSubtitle.textContent = isPublic
-      ? l("汇聚公共文献池中的主题、影响力、合作网络与研究热点。", "A live view of topics, impact, collaboration and emerging terms in the public pool.")
-      : l("从个人文献库中实时汇聚主题、影响力、合作网络与研究热点。", "A live view of topics, impact, collaboration and emerging terms in your library.");
+    const scopeLabel = isPublic ? l("公共文献池", "Public pool") : l("我的文献库", "My library");
+    titleSubtitle.textContent = scopeLabel + " · " + (resetFilters.hidden
+      ? l("全部论文", "All papers")
+      : l("仅统计符合筛选条件的论文", "Filtered papers only"));
     const k = dataValue.kpis;
     const topicRows = dataValue.topics || [];
-    const maxAuthorPapers = Math.max(...(dataValue.authors || []).map((item) => item.papers), 1);
     const totalForDonut = k.papers || 0;
     const keywordNodes = (dataValue.keywordNetwork?.nodes || []).map((node, index) => ({ ...node, id: node.text, label: node.text, weight: node.count, color: node.color || PALETTE[index % PALETTE.length] }));
     const authorNodes = (dataValue.coauthorNetwork?.nodes || []).map((node) => ({ ...node, id: node.id, label: node.label }));
     const kpiItems = [
       { label: l("论文总量", "Papers"), value: numberFormat.format(k.papers), hint: k.yearMin ? (k.yearMin + " — " + k.yearMax) : l("年份待补充", "No year data"), icon: "book", tone: "#6366f1" },
-      { label: l("作者网络", "Authors"), value: numberFormat.format(k.authors), hint: l("规范化作者实体", "Normalized author entities"), icon: "graph", tone: "#06b6d4" },
-      { label: l("覆盖主题", "Topics"), value: numberFormat.format(k.topics), hint: l("当前筛选下活跃主题", "Active in this view"), icon: "sparkles", tone: "#8b5cf6" },
-      { label: l("累计引用", "Citations"), value: numberFormat.format(k.citations), hint: l("篇均 ", "Avg ") + k.avgCitations, icon: "chart", tone: "#f59e0b" },
-      { label: l("近 30 天新增", "Added · 30d"), value: numberFormat.format(k.recent30d), hint: l("按入库时间计算", "By acquisition time"), icon: "refresh", tone: "#10b981" },
-      { label: l("数据完整度", "Completeness"), value: Math.round((k.completeness || 0) * 100) + "%", hint: l("缺失摘要 ", "Missing abstracts ") + k.missingAbstracts, icon: "file", tone: "#ec4899" },
+      { label: l("作者人数", "Authors"), value: numberFormat.format(k.authors), hint: l("同一作者仅计一次", "Each author counted once"), icon: "graph", tone: "#06b6d4" },
+      { label: l("覆盖主题", "Topics"), value: numberFormat.format(k.topics), hint: l("有论文的主题", "Topics with papers"), icon: "sparkles", tone: "#8b5cf6" },
+      { label: l("累计引用", "Citations"), value: numberFormat.format(k.citations), hint: l("篇均引用 ", "Citations per paper: ") + k.avgCitations, icon: "chart", tone: "#f59e0b" },
+      { label: l("近 30 天新增", "Added · 30d"), value: numberFormat.format(k.recent30d), hint: l("按入库时间，非发表时间", "Added date, not publication date"), icon: "refresh", tone: "#10b981" },
+      { label: l("数据完整度", "Completeness"), value: Math.round((k.completeness || 0) * 100) + "%", hint: l("字段完整率均值 · 缺失摘要 ", "Mean field coverage · Missing abstracts: ") + k.missingAbstracts, icon: "file", tone: "#ec4899" },
     ];
     const kpiGrid = make("div", { className: "dash-kpis" });
+    const extraKpis = make("div", { className: "dash-kpis secondary" });
     kpiItems.forEach((item, index) => {
-      kpiGrid.append(make("article", { className: "dash-kpi", style: { "--accent": item.tone, "--delay": (index * 45) + "ms" } }, [
+      (index < 4 ? kpiGrid : extraKpis).append(make("article", { className: "dash-kpi", style: { "--accent": item.tone, "--delay": (index * 45) + "ms" } }, [
         make("span", { className: "dash-kpi-icon" }, [icon(item.icon, 17)]),
         make("span", { className: "dash-kpi-label", text: item.label }),
         make("strong", { className: "dash-kpi-value", text: item.value }),
         make("span", { className: "dash-kpi-hint", text: item.hint }),
-        make("i", { className: "dash-kpi-spark" }),
       ]));
     });
 
-    const nodes = [];
-    nodes.push(kpiGrid);
-    nodes.push(card(l("研究主题版图", "Topic landscape"), l("点击主题环或图例即可联动筛选", "Select a ring or legend item to filter"), donutChart(topicRows, totalForDonut, { selectedId: filters.topic_id, onSelect: selectTopic }), 4, "sparkles"));
-    nodes.push(card(l("发表年份分布", "Publication years"), l("论文发表时间结构", "When the corpus was published"), barChart(dataValue.years || [], { labelKey: "year", valueKey: "count", color: "#6366f1", title: "publication years", tooltip: (item) => item.year + " · " + item.count + " 篇" }), 4, "chart"));
-    nodes.push(card(l("文献库增长", "Library growth"), l("最近 30 天新增入库", "New records acquired · 30 days"), growthChart(dataValue.growth || []), 4, "refresh"));
-    nodes.push(card(l("研究热点词云", "Research vocabulary"), l("关键词权重 + 标题与摘要词频", "Keyword weight with title and abstract support"), renderWordCloud(dataValue.wordCloud || []), 7, "sparkles"));
-    nodes.push(card(l("主题 × 年份热力图", "Topic–year heatmap"), l("颜色越深代表该年论文越多", "Darker cells hold more papers"), heatmapChart(dataValue.heatmap || {}), 5, "chart"));
-    nodes.push(card(l("引用与发表年份", "Citation landscape"), l("气泡越大代表引用越高", "Bubble size reflects citations"), scatterChart(dataValue.citationScatter || []), 7, "graph"));
-    nodes.push(card(l("高影响力论文", "Most cited papers"), l("当前筛选范围内引用排行", "Citation leaders in this view"), paperList(dataValue.topPapers || [], { empty: "暂无高引论文" }, numberFormat), 5, "book"));
+    const nodes = [kpiGrid];
+    if (!k.papers) {
+      const message = resetFilters.hidden
+        ? l("当前文献库暂无论文，请切换文献范围或前往文献检索。", "This collection is empty. Switch collections or open Search.")
+        : l("没有符合条件的论文，请调整主题、年份或清除筛选。", "No matching papers. Change or clear the filters.");
+      clear(content, kpiGrid, card(l("暂无论文", "No papers"), "", emptyChart(message), 12, "book"));
+      return;
+    }
+    const topicCard = card(l("研究主题分布", "Topics"),
+      filters.topic_id === null
+        ? l("点选主题可筛选整个总览", "Select a topic to filter the overview")
+        : l("再次点选可查看全部主题", "Select again to show all topics"),
+      donutChart(topicRows, totalForDonut, { selectedId: filters.topic_id, onSelect: selectTopic, unit: l("篇论文", "PAPERS"), title: l("研究主题分布", "Topics") }), 6, "sparkles");
+    nodes.push(topicCard);
+    nodes.push(card(l("发表年份分布", "Publication years"), l("悬停查看各年论文数量", "Hover to see paper counts"), barChart(dataValue.years || [], { labelKey: "year", valueKey: "count", color: "#6366f1", title: l("发表年份分布", "Publication years"), tooltip: (item) => item.year + " · " + item.count + l(" 篇", " papers") }), 6, "chart"));
+
+    // 轮询会替换图表，保留用户正在阅读的分组和网络视图。
+    function analysisGroup(key, title, hint) {
+      const previous = content.querySelector('[data-analysis="' + key + '"]');
+      const grid = make("div", { className: "dash-content" });
+      nodes.push(make("details", { className: "dash-group", attrs: { "data-analysis": key, open: previous?.open } }, [
+        make("summary", {}, [make("strong", { text: title }), make("span", { text: hint })]),
+        grid,
+      ]));
+      return grid;
+    }
+
+    const trends = analysisGroup("trends", l("热点与引用", "Topics & citations"), l("关键词、年度趋势和高引论文", "Keywords, yearly trends and most cited papers"));
+    trends.append(card(l("研究热点词云", "Research vocabulary"), l("关键词权重 + 标题与摘要词频", "Keyword weight with title and abstract support"), renderWordCloud(dataValue.wordCloud || []), 7, "sparkles"));
+    trends.append(card(l("主题 × 年份热力图", "Topic–year heatmap"), l("颜色越深代表该年论文越多", "Darker cells hold more papers"), heatmapChart(dataValue.heatmap || {}), 5, "chart"));
+    trends.append(card(l("引用与发表年份", "Citation landscape"), l("气泡越大代表引用越高", "Bubble size reflects citations"), scatterChart(dataValue.citationScatter || []), 7, "graph"));
+    trends.append(card(l("高影响力论文", "Most cited papers"), l("当前筛选范围内引用排行", "Citation leaders in this view"), paperList(dataValue.topPapers || [], { empty: "暂无高引论文" }, numberFormat), 5, "book"));
     const networkStatePrefix = [dataValue.scope, filters.topic_id ?? "all", filters.from_year ?? "all"];
-    nodes.push(card(l("关键词共现网络", "Keyword co-occurrence"), l("节点大小代表热度，连线代表共同出现", "Node size is frequency · links are co-occurrence"), networkChart(keywordNodes, dataValue.keywordNetwork?.edges || [], {
+    const connections = analysisGroup("connections", l("合作与发表", "Collaboration & venues"), l("关键词共现、作者网络和期刊会议", "Related terms, co-authors and venues"));
+    connections.append(card(l("关键词共现网络", "Keyword co-occurrence"), l("节点大小代表热度，连线代表共同出现", "Node size is frequency · links are co-occurrence"), networkChart(keywordNodes, dataValue.keywordNetwork?.edges || [], {
       title: l("关键词共现网络", "Keyword co-occurrence"),
       displayTitle: l("关键词共现网络", "Keyword co-occurrence"),
       subtitle: l("滚轮缩放，拖动画布平移，拖动节点调整布局", "Scroll to zoom, drag canvas to pan and drag nodes to reposition"),
@@ -1448,7 +1487,7 @@ export function createAnalyticsDashboard(options) {
       labels: networkLabels,
       signal,
     }), 6, "graph"));
-    nodes.push(card(l("作者合作网络", "Collaboration network"), l("只展示当前文献库中的头部作者", "Top contributing authors in your library"), networkChart(authorNodes, dataValue.coauthorNetwork?.edges || [], {
+    connections.append(card(l("作者合作网络", "Collaboration network"), l("只展示当前文献库中的头部作者", "Top contributing authors in your library"), networkChart(authorNodes, dataValue.coauthorNetwork?.edges || [], {
       title: l("作者合作网络", "Collaboration network"),
       displayTitle: l("作者合作网络", "Collaboration network"),
       subtitle: l("滚轮缩放，拖动画布平移，拖动节点调整布局", "Scroll to zoom, drag canvas to pan and drag nodes to reposition"),
@@ -1470,8 +1509,8 @@ export function createAnalyticsDashboard(options) {
       alwaysLabelCount: 6,
       signal,
     }), 6, "graph"));
-    nodes.push(card(l("核心作者", "Leading authors"), l("按参与论文数和引用贡献排序", "Ranked by papers and citation contribution"), rankedBarList(dataValue.authors || [], { valueKey: "papers", label: (item) => item.name, display: (item) => item.papers + " 篇 · " + numberFormat.format(item.citations) + " 引", empty: "暂无作者信息" }), 4, "graph"));
-    nodes.push(card(l("主要期刊与会议", "Venues"), l("文献最集中的发表载体", "Where your papers are published"), rankedBarList(dataValue.venues || [], { valueKey: "count", label: (item) => item.name, display: (item) => item.count + " 篇", color: "#f59e0b", empty: "暂无论文载体信息" }), 4, "file"));
+    connections.append(card(l("核心作者", "Leading authors"), l("按参与论文数和引用贡献排序", "Ranked by papers and citation contribution"), rankedBarList(dataValue.authors || [], { valueKey: "papers", label: (item) => item.name, display: (item) => item.papers + " 篇 · " + numberFormat.format(item.citations) + " 引", empty: "暂无作者信息" }), 6, "graph"));
+    connections.append(card(l("主要期刊与会议", "Venues"), l("文献最集中的发表载体", "Where your papers are published"), rankedBarList(dataValue.venues || [], { valueKey: "count", label: (item) => item.name, display: (item) => item.count + " 篇", color: "#f59e0b", empty: "暂无论文载体信息" }), 6, "file"));
     const provenanceSection = (title, content, tone) => make("section", { className: "dash-provenance-panel is-" + tone }, [
       make("header", { className: "dash-provenance-title" }, [
         make("span", { className: "dash-provenance-mark" }),
@@ -1496,15 +1535,19 @@ export function createAnalyticsDashboard(options) {
         "query",
       ),
     ]);
-    nodes.push(card(l("数据来源与渠道", "Provenance"), l("来源构成、主要渠道与高频查询", "Source mix, acquisition channel and leading queries"), provenance, 4, "empty"));
-    nodes.push(card(l("最近入库论文", "Recently acquired"), l("按加入文献库的时间排序", "Newest additions to your library"), paperList(dataValue.recentPapers || [], { recent: true, empty: "尚未记录入库时间" }, numberFormat), 7, "book"));
-    nodes.push(card(l("数据质量诊断", "Data quality"), l("各字段可见比例与缺项提示", "Field availability across this library"), qualityPanel(dataValue.quality || []), 5, "file"));
+    const library = analysisGroup("library", l("入库与质量", "Collection quality"), l("近期新增、数据来源和缺失字段", "Recent papers, sources and missing fields"));
+    library.append(extraKpis);
+    library.append(card(l("文献库增长", "Library growth"), l("最近 30 天新增入库", "New records acquired · 30 days"), growthChart(dataValue.growth || []), 6, "refresh"));
+    library.append(card(l("数据来源与渠道", "Provenance"), l("来源构成、主要渠道与高频查询", "Source mix, acquisition channel and leading queries"), provenance, 6, "empty"));
+    library.append(card(l("最近入库论文", "Recently acquired"), l("按加入文献库的时间排序", "Newest additions to your library"), paperList(dataValue.recentPapers || [], { recent: true, empty: "尚未记录入库时间" }, numberFormat), 7, "book"));
+    library.append(card(l("数据质量诊断", "Data quality"), l("各字段可见比例与缺项提示", "Field availability across this library"), qualityPanel(dataValue.quality || []), 5, "file"));
     clear(content, ...nodes);
   }
 
   async function load(force = false) {
     if (loading && !force) return;
     loading = true;
+    resetFilters.hidden = filters.topic_id === null && filters.from_year === null;
     const currentRequest = ++requestId;
     refreshBtn.disabled = true;
     refreshIcon.classList.add("dash-spinning");
@@ -1530,9 +1573,8 @@ export function createAnalyticsDashboard(options) {
         void content.offsetWidth;
         content.classList.add("dash-refresh-flash");
       }
-      const stampText = (result.scope === "public" ? "PUBLIC · " : "MY · ") + "R" + result.libraryRevision + " · D" + result.datasetRevision;
-      updatedText.textContent = (changed ? l("发现新数据 · ", "New data · ") : "") + formatUpdated(result.generatedAt) + " · " + stampText;
-      liveText.textContent = l("实时分析", "Live analytics");
+      updatedText.textContent = formatUpdated(result.generatedAt);
+      liveText.textContent = l("已更新", "Updated");
       notice.hidden = true;
     } catch (error) {
       if (currentRequest !== requestId || (signal && signal.aborted)) return;
@@ -1592,6 +1634,8 @@ export function createAnalyticsDashboard(options) {
     refreshBtn.disabled = false;
     refreshIcon.classList.remove("dash-spinning");
     liveDot.classList.remove("syncing");
+    titleSubtitle.textContent = "";
+    resetFilters.hidden = true;
     updatedText.textContent = l("切换文献范围…", "Switching literature scope…");
     notice.hidden = true;
     disposeNetworkControllers();
@@ -1604,6 +1648,7 @@ export function createAnalyticsDashboard(options) {
     autoRefresh = !autoRefresh;
     toggle.classList.toggle("is-on", autoRefresh);
     toggle.setAttribute("aria-pressed", autoRefresh ? "true" : "false");
+    toggle.lastElementChild.textContent = autoRefresh ? l("自动刷新 8s", "Auto 8s") : l("自动刷新已关", "Auto off");
     startTimer();
   }, { signal });
   topicFilter.addEventListener("change", () => {
