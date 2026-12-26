@@ -205,6 +205,37 @@ services:
     networks:
       - litflow
 
+  litflow-research-worker:
+    build:
+      context: ./literature-service
+    container_name: litflow-research-worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.research_worker"]
+    environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      HTTP_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      HTTPS_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      ALL_PROXY: ${LITFLOW_OUTBOUND_PROXY:-}
+      http_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
+      https_proxy: ${LITFLOW_OUTBOUND_PROXY:-}
+      NO_PROXY: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis,host.docker.internal
+      no_proxy: localhost,127.0.0.1,litflow-api,litflow-gateway,litflow-frontend,litflow-nginx,litflow-neo4j,litflow-redis,postgres,neo4j,redis,host.docker.internal
+      DATABASE_URL: postgresql://litflow:${POSTGRES_PASSWORD:-litflow_dev_password}@postgres:5432/litflow
+      LLM_CONFIG_PATH: /app/config/llm_config.properties
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+      OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
+      OPENALEX_EMAIL: ${OPENALEX_EMAIL:-}
+      SEMANTIC_SCHOLAR_API_KEY: ${SEMANTIC_SCHOLAR_API_KEY:-}
+      RESEARCH_WORKER_POLL_SECONDS: ${RESEARCH_WORKER_POLL_SECONDS:-2}
+      LOG_LEVEL: INFO
+    volumes:
+      - ./llm_config.properties:/app/config/llm_config.properties:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - litflow
+
   litflow-redis:
     image: redis:7-alpine
     container_name: litflow-redis

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 from typing import Any
 
 from ..survey import LlmConfig
@@ -10,6 +11,19 @@ from .downloader import PdfDownloader
 from .indexer import RagIndexer
 from .repository import RagRepository
 from .retriever import RagRetriever
+
+
+def merge_allowed_paper_ids(*groups: Iterable[str]) -> list[str]:
+    """合并多个可访问范围的论文 ID，并保持首次出现的顺序。"""
+    merged: list[str] = []
+    seen: set[str] = set()
+    for group in groups:
+        for raw_id in group:
+            paper_id = str(raw_id).strip()
+            if paper_id and paper_id not in seen:
+                seen.add(paper_id)
+                merged.append(paper_id)
+    return merged
 
 
 class RagService:

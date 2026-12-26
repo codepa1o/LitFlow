@@ -188,6 +188,195 @@ async function copyOverrides(sourceRoot, destinationRoot) {
   }
 }
 
+async function patchLitFlowKnowledgeUi(projectRoot) {
+  const chatPage = path.join(
+    projectRoot,
+    "src/components/workspace/chats/chat-page.tsx",
+  );
+  let chat = await fs.readFile(chatPage, "utf8");
+
+  const knowledgeImport =
+    'import {\n' +
+    '  LitFlowKnowledgeControl,\n' +
+    '  LITFLOW_KNOWLEDGE_MODE_KEY,\n' +
+    '  useLitFlowKnowledgeMode,\n' +
+    '} from "@/components/workspace/litflow-knowledge";\n\n';
+  if (!chat.includes('from "@/components/workspace/litflow-knowledge"')) {
+    const chatBoxImport = 'import { ChatBox } from "./chat-box";';
+    if (!chat.includes(chatBoxImport)) {
+      throw new Error("[litflow-brand] 未找到 ChatPage 的 ChatBox 导入位置");
+    }
+    chat = chat.replace(chatBoxImport, knowledgeImport + chatBoxImport);
+  }
+
+  const threadChatHook =
+    "  const { threadId, setThreadId, isNewThread, setIsNewThread, isMock } =\n" +
+    "    useThreadChat();";
+  if (!chat.includes("const litflowKnowledge = useLitFlowKnowledgeMode(")) {
+    if (!chat.includes(threadChatHook)) {
+      throw new Error("[litflow-brand] 未找到 ChatPage 的 useThreadChat 调用");
+    }
+    chat = chat.replace(
+      threadChatHook,
+      `${threadChatHook}\n  const litflowKnowledge = useLitFlowKnowledgeMode(\n    threadId,\n    user?.id,\n    isNewThread,\n  );`,
+    );
+  }
+
+  const legacyScopedOptions =
+    "      const scopedOptions = currentKnowledgeScopeSnapshot\n" +
+    "        ? {\n" +
+    "            ...options,\n" +
+    "            additionalKwargs: {\n" +
+    "              ...options?.additionalKwargs,\n" +
+    "              [KNOWLEDGE_SCOPE_KEY]: currentKnowledgeScopeSnapshot,\n" +
+    "            },\n" +
+    "          }\n" +
+    "        : options;";
+  const knowledgeScopedOptions =
+    "      const scopedOptions = {\n" +
+    "        ...options,\n" +
+    "        additionalKwargs: {\n" +
+    "          ...options?.additionalKwargs,\n" +
+    "          ...(currentKnowledgeScopeSnapshot\n" +
+    "            ? { [KNOWLEDGE_SCOPE_KEY]: currentKnowledgeScopeSnapshot }\n" +
+    "            : {}),\n" +
+    "          [LITFLOW_KNOWLEDGE_MODE_KEY]: litflowKnowledge.enabled,\n" +
+    "        },\n" +
+    "      };";
+  if (!chat.includes(knowledgeScopedOptions)) {
+    if (!chat.includes(legacyScopedOptions)) {
+      throw new Error("[litflow-brand] 未找到 ChatPage 消息元数据组装位置");
+    }
+    chat = chat.replace(legacyScopedOptions, knowledgeScopedOptions);
+  }
+
+  if (!chat.includes("LITFLOW_KNOWLEDGE_MODE_KEY]: litflowKnowledge.enabled")) {
+    throw new Error("[litflow-brand] LitFlow 知识库消息标记未写入 ChatPage");
+  }
+
+  const humanInputAnchor =
+    "            hide_from_ui: true,\n" +
+    "            human_input_response: response,\n" +
+    "            ...(currentKnowledgeScopeSnapshot\n" +
+    "              ? { [KNOWLEDGE_SCOPE_KEY]: currentKnowledgeScopeSnapshot }\n" +
+    "              : {}),\n" +
+    "          },";
+  const humanInputReplacement =
+    "            hide_from_ui: true,\n" +
+    "            human_input_response: response,\n" +
+    "            ...(currentKnowledgeScopeSnapshot\n" +
+    "              ? { [KNOWLEDGE_SCOPE_KEY]: currentKnowledgeScopeSnapshot }\n" +
+    "              : {}),\n" +
+    "            [LITFLOW_KNOWLEDGE_MODE_KEY]: litflowKnowledge.enabled,\n" +
+    "          },";
+  if (!chat.includes(humanInputReplacement)) {
+    if (!chat.includes(humanInputAnchor)) {
+      throw new Error("[litflow-brand] 未找到 ChatPage 人工输入元数据位置");
+    }
+    chat = chat.replace(humanInputAnchor, humanInputReplacement);
+  }
+
+  const editAnchor =
+    "        replacementText,\n" +
+    "        currentKnowledgeScopeSnapshot\n" +
+    "          ? { [KNOWLEDGE_SCOPE_KEY]: currentKnowledgeScopeSnapshot }\n" +
+    "          : undefined,\n" +
+    "      ),";
+  const editReplacement =
+    "        replacementText,\n" +
+    "        {\n" +
+    "          ...(currentKnowledgeScopeSnapshot\n" +
+    "            ? { [KNOWLEDGE_SCOPE_KEY]: currentKnowledgeScopeSnapshot }\n" +
+    "            : {}),\n" +
+    "          [LITFLOW_KNOWLEDGE_MODE_KEY]: litflowKnowledge.enabled,\n" +
+    "        },\n" +
+    "      ),";
+  if (!chat.includes(editReplacement)) {
+    if (!chat.includes(editAnchor)) {
+      throw new Error("[litflow-brand] 未找到 ChatPage 编辑重试元数据位置");
+    }
+    chat = chat.replace(editAnchor, editReplacement);
+  }
+
+  chat = chat.replace(
+    "    [\n      currentKnowledgeScopeSnapshot,\n      sendMessage,\n      threadId,",
+    "    [\n      currentKnowledgeScopeSnapshot,\n      litflowKnowledge.enabled,\n      sendMessage,\n      threadId,",
+  );
+  chat = chat.replace(
+    "    [currentKnowledgeScopeSnapshot, sendMessage, threadId],",
+    "    [\n      currentKnowledgeScopeSnapshot,\n      litflowKnowledge.enabled,\n      sendMessage,\n      threadId,\n    ],",
+  );
+  chat = chat.replace(
+    "    [currentKnowledgeScopeSnapshot, editAndRegenerateMessage, threadId],",
+    "    [\n      currentKnowledgeScopeSnapshot,\n      editAndRegenerateMessage,\n      litflowKnowledge.enabled,\n      threadId,\n    ],",
+  );
+
+  const legacySelector =
+    "                      knowledgeScopeControl={\n" +
+    "                        selectorVisible && knowledgeScope ? (\n" +
+    "                          <KnowledgeScopeSelector\n" +
+    "                            agentName=\"lead_agent\"\n" +
+    "                            disabled={thread.isLoading || isUploading}\n" +
+    "                            selection={knowledgeScope}\n" +
+    "                            onChange={setKnowledgeScope}\n" +
+    "                          />\n" +
+    "                        ) : undefined\n" +
+    "                      }";
+  const knowledgeSelector =
+    "                      knowledgeScopeControl={\n" +
+    "                        <>\n" +
+    "                          {selectorVisible && knowledgeScope ? (\n" +
+    "                            <KnowledgeScopeSelector\n" +
+    "                              agentName=\"lead_agent\"\n" +
+    "                              disabled={thread.isLoading || isUploading}\n" +
+    "                              selection={knowledgeScope}\n" +
+    "                              onChange={setKnowledgeScope}\n" +
+    "                            />\n" +
+    "                          ) : null}\n" +
+    "                          <LitFlowKnowledgeControl\n" +
+    "                            disabled={isMock || thread.isLoading || isUploading}\n" +
+    "                            mode={litflowKnowledge}\n" +
+    "                          />\n" +
+    "                        </>\n" +
+    "                      }";
+  if (!chat.includes("<LitFlowKnowledgeControl")) {
+    if (!chat.includes(legacySelector)) {
+      throw new Error("[litflow-brand] 未找到 ChatPage 知识库控件位置");
+    }
+    chat = chat.replace(legacySelector, knowledgeSelector);
+  }
+  await fs.writeFile(chatPage, chat, "utf8");
+
+  const messageItem = path.join(
+    projectRoot,
+    "src/components/workspace/messages/message-list-item.tsx",
+  );
+  let item = await fs.readFile(messageItem, "utf8");
+  if (!item.includes('from "../litflow-knowledge"')) {
+    const knowledgePanelImport =
+      'import { KnowledgeSourcesPanel } from "../citations/knowledge-source";';
+    if (!item.includes(knowledgePanelImport)) {
+      throw new Error("[litflow-brand] 未找到消息组件知识来源导入位置");
+    }
+    item = item.replace(
+      knowledgePanelImport,
+      `${knowledgePanelImport}\nimport { LitFlowRagEvidence } from "../litflow-knowledge";`,
+    );
+  }
+  const knowledgePanelRender =
+    '      <KnowledgeSourcesPanel content={contentToDisplay} />';
+  if (!item.includes("<LitFlowRagEvidence")) {
+    if (!item.includes(knowledgePanelRender)) {
+      throw new Error("[litflow-brand] 未找到消息组件知识来源渲染位置");
+    }
+    item = item.replace(
+      knowledgePanelRender,
+      `${knowledgePanelRender}\n      <LitFlowRagEvidence message={message} />`,
+    );
+  }
+  await fs.writeFile(messageItem, item, "utf8");
+}
+
 const targets = new Set(
   await collectFiles(path.join(projectRoot, "src")),
 );
@@ -196,5 +385,6 @@ for (const file of targets) {
   await patchFile(file);
 }
 
+await patchLitFlowKnowledgeUi(projectRoot);
 await copyOverrides(overridesRoot, projectRoot);
 console.log(`[litflow-brand] branded ${targets.size} frontend files`);

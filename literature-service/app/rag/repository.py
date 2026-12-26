@@ -686,6 +686,8 @@ class RagRepository:
     ) -> tuple[str, list[Any]]:
         if scope == "public":
             return "AND d.owner_user_id IS NULL", []
+        if scope not in {"personal", "all"}:
+            raise ValueError(f"unsupported RAG scope: {scope}")
         if viewer_user_id:
             return "AND (d.owner_user_id IS NULL OR d.owner_user_id = %s)", [viewer_user_id]
         return "AND d.owner_user_id IS NULL", []

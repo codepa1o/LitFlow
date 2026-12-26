@@ -19,6 +19,8 @@
 | `app/survey.py` | 证据上下文构建、OpenAI 兼容 LLM 调用、Markdown 渲染 |
 | `app/rag/` | 全文 RAG：PDF 下载、RAG-Anything/Docling 解析、章节感知切块、DashScope/OpenAI 兼容向量、pgvector 混合召回、SiliconFlow/Jina/Cohere rerank、证据问答与离线评测 |
 | `app/rag_worker.py` | RAG 异步索引 Worker：任务认领、重试、恢复、摘要降级、删除与重建 |
+| `app/research/` | 引文雪球多源聚合、证据矩阵字段定义、LLM 证据抽取与 `research` schema 持久化 |
+| `app/research_worker.py` | 科研任务 Worker：引文探索、候选聚合、逐篇证据抽取、重试与恢复 |
 
 ## HTTP API
 
@@ -63,6 +65,11 @@
 `total`、`completed`、`succeeded`、`failed`、`running`、`queued`、`retryWait`
 和 `active`；工作台在任务运行期间每 2 秒轮询并实时显示进度。
 
+`/api/v1/rag/status`、`/api/v1/rag/evidence` 和 `/api/v1/rag/query` 的
+`scope` 支持 `personal`（默认，仅当前用户个人库）、`public`（公共池）和
+`all`（当前用户个人库与公共池并集并去重）。主对话“知识库”模式固定使用
+`scope=all`、`limit=6`、`rerank=true`，仅调用证据接口，由当前对话模型生成最终回答。
+
 RAG 证据位于 PostgreSQL 独立 `rag` schema，包含 `rag.documents`、`rag.jobs`
 和 `rag.chunks`（含 `page_start`、`page_end`、`section`、字符区间与 `vector(1024)`）。
 外部调用必须沿用现有 Bearer 身份，检索前按用户文献库范围过滤。
@@ -70,6 +77,38 @@ RAG 证据位于 PostgreSQL 独立 `rag` schema，包含 `rag.documents`、`rag.
 当前默认使用 DashScope `text-embedding-v4`（1024 维）和 SiliconFlow
 `BAAI/bge-reranker-v2-m3` 远程 API，本地不再需要 `litflow-embedding` /
 `litflow-reranker` 模型容器；API Key 通过 `.env` 注入。
+
+### 科研证据工作台
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/v1/research/papers` | 当前范围的论文选择列表 |
+| `POST` | `/api/v1/research/citations` | 创建引文雪球探索（202） |
+| `GET` | `/api/v1/research/citations` | 最近探索列表 |
+| `GET` | `/api/v1/research/citations/{id}` | 探索进度、数据源提示与候选论文 |
+| `POST` | `/api/v1/research/citations/{id}/import` | 导入候选到个人文献库，可选加入 RAG 索引 |
+| `POST` | `/api/v1/research/citations/{id}/decision` | 忽略、恢复候选或更新人工决策 |
+| `GET` | `/api/v1/research/matrices/templates` | 证据矩阵内置模板 |
+| `POST` | `/api/v1/research/matrices` | 创建矩阵并排队逐篇抽取（202） |
+| `GET` | `/api/v1/research/matrices` | 最近矩阵列表 |
+| `GET` | `/api/v1/research/matrices/{id}` | 矩阵、字段、单元格、进度与原文证据 |
+| `POST` | `/api/v1/research/matrices/{id}/cells/{row_id}/{column_key}` | 保存人工结论或确认状态 |
+| `POST` | `/api/v1/research/matrices/{id}/retry` | 重试失败或缺少全文索引的论文 |
+
+引文探索优先尝试 OpenAlex 与 Semantic Scholar，并在限流、缺少标识或引用列表被出版商
+隐藏时回退 OpenCitations/Crossref；每篇候选保留引用方向、多篇种子路径和实际数据源。
+候选只写入探索暂存区，用户确认导入后才进入 `literature_user_papers`。
+
+`POST /api/v1/research/citations` 使用 `limit_mode=limited|all` 和可空
+`limit_per_seed` 表达上限：`limited` 接受 1～1,000,000,000 的正整数，实际不足时返回
+全部；`all` 不应用数量上限。额度按每篇种子、每个方向分别计算，年份过滤和来源内去重
+在截断前完成。OpenAlex 使用 cursor 分页，Semantic Scholar 使用 offset 分页，
+探索记录中的 `progress` 返回当前种子、方向、页码和已获取数量。
+
+证据矩阵从 `rag.chunks` 均匀采样首尾和中间章节，非空 AI 单元格必须绑定有效片段；
+没有有效证据时返回“资料不足”，未配置 LLM 时只生成规则定位的原文摘录。人工确认状态
+优先于后续自动抽取。`POST /api/v1/survey-draft` 可传 `matrix_id`，此时只使用状态为
+`verified` 且非空的矩阵单元格作为综述证据。
 
 ### 采集与任务
 

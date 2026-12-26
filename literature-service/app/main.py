@@ -23,11 +23,16 @@ from .dataset import LiteratureDataset
 from .graph import GraphStore
 from .history import HistoryStore
 from .live_search import LivePaperSearchService
+from .ingestion.models import normalize_raw_paper
+from .ingestion.pipeline import rebuild_derivatives
 from .ingestion.sources import SOURCE_REGISTRY
 from .processing.exports import export_all
+from .rag.indexer import enqueue_rag_for_records
 from .rag.downloader import DownloadError, PdfDownloader
 from .rag.repository import RagRepository
-from .rag.service import RagService, create_rag_service
+from .rag.service import RagService, create_rag_service, merge_allowed_paper_ids
+from .research.matrix import DEFAULT_MATRIX_COLUMNS, normalize_columns
+from .research.repository import ResearchRepository
 from .survey import LlmConfig, generate_survey, load_llm_config
 
 logging.basicConfig(
@@ -37,6 +42,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 Scope = Literal["personal", "public"]
+RagScope = Literal["personal", "public", "all"]
 
 
 class SearchRequest(BaseModel):
@@ -66,6 +72,7 @@ class SurveyRequest(BaseModel):
     save: bool = True
     scope: Scope = "personal"
     fulltext: bool = False
+    matrix_id: str | None = Field(default=None, max_length=120)
 
 
 class IngestRunRequest(BaseModel):
@@ -98,7 +105,7 @@ class AssignLibraryRequest(BaseModel):
 
 class RagEvidenceRequest(BaseModel):
     query: str = Field(min_length=1, max_length=1000)
-    scope: Scope = "personal"
+    scope: RagScope = "personal"
     paper_ids: list[str] = Field(default_factory=list, max_length=500)
     limit: int = Field(default=6, ge=1, le=20)
     rerank: bool | None = None
@@ -111,7 +118,7 @@ class RagQueryRequest(RagEvidenceRequest):
 
 
 class RagIndexRequest(BaseModel):
-    scope: Scope = "personal"
+    scope: RagScope = "personal"
     paper_ids: list[str] = Field(default_factory=list, max_length=500)
     reindex: bool = False
 
@@ -124,6 +131,46 @@ class RagUploadRequest(BaseModel):
     abstract: str = Field(default="", max_length=20000)
     authors: str = Field(default="", max_length=2000)
     venue: str = Field(default="", max_length=500)
+
+
+class CitationExpandRequest(BaseModel):
+    seeds: list[str] = Field(min_length=1, max_length=20)
+    direction: Literal["backward", "forward", "both"] = "both"
+    limit_mode: Literal["limited", "all"] = "limited"
+    limit_per_seed: int | None = Field(
+        default=15,
+        ge=1,
+        le=1_000_000_000,
+    )
+    year_from: int | None = Field(default=None, ge=1900, le=2100)
+    year_to: int | None = Field(default=None, ge=1900, le=2100)
+    source: Literal["auto", "openalex", "semantic_scholar", "opencitations"] = "auto"
+    scope: RagScope = "personal"
+
+
+class CitationImportRequest(BaseModel):
+    candidate_ids: list[str] = Field(min_length=1, max_length=100)
+    index: bool = False
+
+
+class CitationDecisionRequest(BaseModel):
+    candidate_ids: list[str] = Field(min_length=1, max_length=100)
+    decision: Literal["candidate", "ignored", "imported"] = "ignored"
+
+
+class MatrixCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    research_question: str = Field(default="", max_length=2000)
+    papers: list[str] = Field(min_length=1, max_length=40)
+    custom_fields: list[str] = Field(default_factory=list, max_length=8)
+    template: Literal["cs-ai"] = "cs-ai"
+    scope: RagScope = "personal"
+
+
+class MatrixCellUpdateRequest(BaseModel):
+    value: str = Field(default="", max_length=12000)
+    status: Literal["unverified", "verified", "not_applicable", "insufficient"]
+    note: str = Field(default="", max_length=2000)
 
 
 async def _load_dataset_from_repository(
@@ -231,6 +278,10 @@ async def lifespan(app: FastAPI):
     rag_service = create_rag_service(settings, rag_repository)
     app.state.rag_repo = rag_repository
     app.state.rag_service = rag_service
+    research_repository = ResearchRepository(settings.database_url)
+    if research_repository.database_url:
+        await asyncio.to_thread(research_repository.ensure_schema)
+    app.state.research_repo = research_repository
     app.state.revision = await asyncio.to_thread(repository.get_revision) if repository.available else 0
     app.state.refresh_lock = asyncio.Lock()
     app.state.user_datasets = {}
@@ -363,6 +414,47 @@ async def _scope_dataset(
     if scope == "public":
         return await _public_dataset(request)
     return await _user_dataset(request, actor)
+
+
+async def _rag_allowed_paper_ids(
+    request: Request,
+    actor: Actor,
+    scope: RagScope,
+    requested: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    if scope != "all":
+        dataset = await _scope_dataset(request, actor, scope)
+        return _allowed_paper_ids(dataset, requested)
+
+    personal = await _user_dataset(request, actor)
+    public = await _public_dataset(request)
+    allowed = merge_allowed_paper_ids(
+        (paper.id for paper in personal.papers),
+        (paper.id for paper in public.papers),
+    )
+    if not requested:
+        return allowed, []
+    requested_ids = list(dict.fromkeys(requested))
+    allowed_set = set(allowed)
+    return (
+        [paper_id for paper_id in requested_ids if paper_id in allowed_set],
+        [paper_id for paper_id in requested_ids if paper_id not in allowed_set],
+    )
+
+
+async def _research_scope_papers(
+    request: Request,
+    actor: Actor,
+    scope: RagScope,
+) -> list[Any]:
+    if scope == "all":
+        personal = await _user_dataset(request, actor)
+        public = await _public_dataset(request)
+        merged = {paper.id: paper for paper in public.papers}
+        merged.update({paper.id: paper for paper in personal.papers})
+        return list(merged.values())
+    dataset = await _scope_dataset(request, actor, scope)
+    return list(dataset.papers)
 
 
 def _invalidate_user_dataset(request: Request, user_id: str) -> None:
@@ -650,7 +742,81 @@ async def survey_draft(request: Request, body: SurveyRequest) -> dict[str, Any]:
     rag_service: RagService = request.app.state.rag_service
     rag_info: dict[str, Any] = {"requested": bool(body.fulltext), "used": False}
     fulltext_evidence: list[dict[str, Any]] = []
-    if body.fulltext:
+    if body.matrix_id:
+        research_repository = _require_research_repository(request)
+        matrix = await asyncio.to_thread(
+            research_repository.get_matrix_project,
+            actor.user_id,
+            body.matrix_id,
+        )
+        if matrix is None:
+            raise HTTPException(status_code=404, detail="未找到证据矩阵")
+        columns = {item["key"]: item for item in matrix.get("columns") or []}
+        for row in matrix.get("rows") or []:
+            for column_key, cell in (row.get("cells") or {}).items():
+                if cell.get("status") != "verified" or not str(cell.get("value") or "").strip():
+                    continue
+                column = columns.get(column_key, {"name": column_key})
+                evidence_items = cell.get("evidence") or []
+                page_values = [
+                    int(item["pageStart"])
+                    for item in evidence_items
+                    if item.get("pageStart") is not None
+                ]
+                page_ends = [
+                    int(item["pageEnd"])
+                    for item in evidence_items
+                    if item.get("pageEnd") is not None
+                ]
+                sections = []
+                for item in evidence_items:
+                    section = " · ".join(
+                        part
+                        for part in (item.get("section"), item.get("subsection"))
+                        if part
+                    )
+                    if section and section not in sections:
+                        sections.append(section)
+                quote_lines = [
+                    f"字段「{column.get('name') or column_key}」的人工确认结果："
+                    f"{str(cell.get('value') or '').strip()}"
+                ]
+                if evidence_items:
+                    quote_lines.append(
+                        "对应原文证据："
+                        + " / ".join(
+                            str(item.get("quote") or "").strip()[:900]
+                            for item in evidence_items[:2]
+                            if str(item.get("quote") or "").strip()
+                        )
+                    )
+                fulltext_evidence.append(
+                    {
+                        "paperId": row.get("paperId"),
+                        "title": row.get("title"),
+                        "year": row.get("year"),
+                        "pageStart": min(page_values) if page_values else None,
+                        "pageEnd": max(page_ends or page_values) if page_ends or page_values else None,
+                        "section": "；".join(sections),
+                        "quote": "\n".join(quote_lines)[:1800],
+                        "sourceType": "verified_matrix_cell",
+                        "columnKey": column_key,
+                    }
+                )
+        if not fulltext_evidence:
+            raise HTTPException(
+                status_code=422,
+                detail="证据矩阵还没有人工确认的非空单元格",
+            )
+        rag_info = {
+            "requested": True,
+            "used": True,
+            "available": True,
+            "matrixId": body.matrix_id,
+            "matrixEvidenceCount": len(fulltext_evidence),
+            "verifiedOnly": True,
+        }
+    elif body.fulltext:
         if rag_service.available:
             paper_ids = [paper.id for paper in dataset.papers]
             retrieval = await asyncio.to_thread(
@@ -1047,6 +1213,362 @@ async def export_dataset(request: Request) -> dict[str, Any]:
     return {"status": "succeeded", **result}
 
 
+def _require_research_repository(request: Request) -> ResearchRepository:
+    repository: ResearchRepository = request.app.state.research_repo
+    if not repository.available:
+        raise HTTPException(
+            status_code=503,
+            detail=repository.last_error or "科研证据工作台数据层不可用",
+        )
+    return repository
+
+
+@app.get("/api/v1/research/papers")
+async def research_papers(
+    request: Request,
+    scope: RagScope = Query(default="personal"),
+    limit: int = Query(default=200, ge=1, le=500),
+) -> dict[str, Any]:
+    actor = _actor(request)
+    papers = await _research_scope_papers(request, actor, scope)
+    papers.sort(
+        key=lambda paper: (
+            -(paper.year or 0),
+            -(paper.citations or 0),
+            paper.title.lower(),
+        )
+    )
+    return {
+        "scope": scope,
+        "total": len(papers),
+        "items": [
+            {
+                "id": paper.id,
+                "title": paper.title,
+                "year": paper.year,
+                "authors": paper.authors,
+                "doi": paper.doi,
+                "venue": paper.venue,
+                "citations": paper.citations,
+                "url": paper.url,
+            }
+            for paper in papers[:limit]
+        ],
+    }
+
+
+@app.post("/api/v1/research/citations", status_code=202)
+async def create_citation_exploration(
+    request: Request,
+    body: CitationExpandRequest,
+) -> dict[str, Any]:
+    actor = _actor(request)
+    repository = _require_research_repository(request)
+    if (
+        body.year_from is not None
+        and body.year_to is not None
+        and body.year_from > body.year_to
+    ):
+        raise HTTPException(status_code=422, detail="year_from 不能大于 year_to")
+    if body.limit_mode == "limited" and body.limit_per_seed is None:
+        raise HTTPException(status_code=422, detail="有限数量模式必须提供 limit_per_seed")
+    limit_per_seed = None if body.limit_mode == "all" else body.limit_per_seed
+    seeds = list(dict.fromkeys(body.seeds))
+    allowed_ids, denied_ids = await _rag_allowed_paper_ids(
+        request,
+        actor,
+        body.scope,
+        seeds,
+    )
+    if denied_ids:
+        raise HTTPException(status_code=403, detail="种子论文包含无权访问或不在当前范围的论文")
+    seed_identities = await asyncio.to_thread(
+        repository.load_seed_identities,
+        allowed_ids[:20],
+    )
+    if not seed_identities:
+        raise HTTPException(status_code=404, detail="没有找到可展开的种子论文")
+    exploration = await asyncio.to_thread(
+        repository.create_citation_exploration,
+        owner_user_id=actor.user_id,
+        scope=body.scope,
+        seeds=seed_identities,
+        direction=body.direction,
+        limit_mode=body.limit_mode,
+        limit_per_seed=limit_per_seed,
+        year_from=body.year_from,
+        year_to=body.year_to,
+        source=body.source,
+    )
+    return exploration
+
+
+@app.get("/api/v1/research/citations")
+async def list_citation_explorations(
+    request: Request,
+    limit: int = Query(default=12, ge=1, le=50),
+) -> dict[str, Any]:
+    actor = _actor(request)
+    repository = _require_research_repository(request)
+    items = await asyncio.to_thread(
+        repository.list_citation_explorations,
+        actor.user_id,
+        limit=limit,
+    )
+    return {"items": items}
+
+
+@app.get("/api/v1/research/citations/{exploration_id}")
+async def get_citation_exploration(
+    request: Request,
+    exploration_id: str,
+) -> dict[str, Any]:
+    actor = _actor(request)
+    repository = _require_research_repository(request)
+    exploration = await asyncio.to_thread(
+        repository.get_citation_exploration,
+        actor.user_id,
+        exploration_id,
+    )
+    if exploration is None:
+        raise HTTPException(status_code=404, detail="未找到引文探索记录")
+    return exploration
+
+
+@app.post("/api/v1/research/citations/{exploration_id}/import")
+async def import_citation_candidates(
+    request: Request,
+    exploration_id: str,
+    body: CitationImportRequest,
+) -> dict[str, Any]:
+    actor = _actor(request)
+    research_repository = _require_research_repository(request)
+    candidates = await asyncio.to_thread(
+        research_repository.get_citation_candidates_for_import,
+        actor.user_id,
+        exploration_id,
+        body.candidate_ids,
+    )
+    if candidates is None:
+        raise HTTPException(status_code=404, detail="未找到引文探索记录")
+    if not candidates:
+        raise HTTPException(status_code=404, detail="未找到可导入的候选论文")
+    normalized_records: list[dict[str, Any]] = []
+    successful_candidate_ids: list[str] = []
+    for candidate in candidates:
+        record = dict(candidate.get("record") or {})
+        record.pop("referenced_works", None)
+        record["citations"] = candidate.get("citations", 0)
+        normalized = normalize_raw_paper(record, default_source="citation_snowball")
+        if normalized is None:
+            continue
+        normalized_records.append(normalized)
+        successful_candidate_ids.append(str(candidate["id"]))
+    if not normalized_records:
+        raise HTTPException(status_code=422, detail="候选论文缺少可导入的标题")
+    literature_repository: LiteratureRepository = request.app.state.repo
+    if not literature_repository.available:
+        raise HTTPException(status_code=503, detail="文献库 PostgreSQL 数据层未启用")
+    stats = await asyncio.to_thread(
+        literature_repository.upsert_papers,
+        normalized_records,
+        user_id=actor.user_id,
+        added_via="citation_snowball",
+        source_query=f"citation:{exploration_id}",
+    )
+    await asyncio.to_thread(
+        rebuild_derivatives,
+        request.app.state.settings,
+        literature_repository,
+        user_id=actor.user_id,
+    )
+    _invalidate_user_dataset(request, actor.user_id)
+    paper_ids = [str(item) for item in stats.get("paperIds") or []]
+    await asyncio.to_thread(
+        research_repository.mark_citation_candidates_imported,
+        exploration_id,
+        successful_candidate_ids[: len(paper_ids)],
+        paper_ids,
+    )
+    rag_result: dict[str, Any] = {
+        "enabled": False,
+        "queued": 0,
+        "existing": 0,
+        "jobIds": [],
+    }
+    if body.index:
+        rag_result = await asyncio.to_thread(
+            enqueue_rag_for_records,
+            request.app.state.settings,
+            normalized_records[: len(paper_ids)],
+            rag_repository=request.app.state.rag_repo,
+        )
+    return {
+        "explorationId": exploration_id,
+        "imported": len(paper_ids),
+        "paperIds": paper_ids,
+        "inserted": stats.get("inserted", 0),
+        "updated": stats.get("updated", 0),
+        "revision": stats.get("revision"),
+        "rag": rag_result,
+        "candidateIds": successful_candidate_ids[: len(paper_ids)],
+    }
+
+
+@app.post("/api/v1/research/citations/{exploration_id}/decision")
+async def decide_citation_candidates(
+    request: Request,
+    exploration_id: str,
+    body: CitationDecisionRequest,
+) -> dict[str, Any]:
+    actor = _actor(request)
+    repository = _require_research_repository(request)
+    updated = await asyncio.to_thread(
+        repository.decide_citation_candidates,
+        actor.user_id,
+        exploration_id,
+        body.candidate_ids,
+        body.decision,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="未找到探索记录或候选论文")
+    return {"updated": updated, "decision": body.decision}
+
+
+@app.get("/api/v1/research/matrices/templates")
+async def matrix_templates(request: Request) -> dict[str, Any]:
+    _actor(request)
+    return {
+        "items": [
+            {
+                "id": "cs-ai",
+                "name": "计算机与 AI 论文通用模板",
+                "columns": list(DEFAULT_MATRIX_COLUMNS),
+            }
+        ]
+    }
+
+
+@app.post("/api/v1/research/matrices", status_code=202)
+async def create_matrix_project(
+    request: Request,
+    body: MatrixCreateRequest,
+) -> dict[str, Any]:
+    actor = _actor(request)
+    repository = _require_research_repository(request)
+    paper_ids = list(dict.fromkeys(body.papers))
+    allowed_ids, denied_ids = await _rag_allowed_paper_ids(
+        request,
+        actor,
+        body.scope,
+        paper_ids,
+    )
+    if denied_ids:
+        raise HTTPException(status_code=403, detail="证据矩阵包含无权访问或不在当前范围的论文")
+    papers_by_id = {
+        paper.id: paper
+        for paper in await _research_scope_papers(request, actor, body.scope)
+    }
+    selected_papers = [
+        {
+            "id": paper_id,
+            "title": papers_by_id[paper_id].title,
+            "year": papers_by_id[paper_id].year,
+        }
+        for paper_id in allowed_ids[:40]
+        if paper_id in papers_by_id
+    ]
+    if not selected_papers:
+        raise HTTPException(status_code=404, detail="没有找到可对比的论文")
+    custom_fields = [item.strip()[:80] for item in body.custom_fields if item.strip()]
+    columns = normalize_columns(custom_fields)
+    project = await asyncio.to_thread(
+        repository.create_matrix_project,
+        owner_user_id=actor.user_id,
+        title=body.title,
+        research_question=body.research_question,
+        template=body.template,
+        scope=body.scope,
+        columns=columns,
+        papers=selected_papers,
+    )
+    return project
+
+
+@app.get("/api/v1/research/matrices")
+async def list_matrix_projects(
+    request: Request,
+    limit: int = Query(default=20, ge=1, le=50),
+) -> dict[str, Any]:
+    actor = _actor(request)
+    repository = _require_research_repository(request)
+    items = await asyncio.to_thread(
+        repository.list_matrix_projects,
+        actor.user_id,
+        limit=limit,
+    )
+    return {"items": items}
+
+
+@app.get("/api/v1/research/matrices/{project_id}")
+async def get_matrix_project(
+    request: Request,
+    project_id: str,
+) -> dict[str, Any]:
+    actor = _actor(request)
+    repository = _require_research_repository(request)
+    project = await asyncio.to_thread(
+        repository.get_matrix_project,
+        actor.user_id,
+        project_id,
+    )
+    if project is None:
+        raise HTTPException(status_code=404, detail="未找到证据矩阵")
+    return project
+
+
+@app.post("/api/v1/research/matrices/{project_id}/cells/{row_id}/{column_key}")
+async def update_matrix_cell(
+    request: Request,
+    project_id: str,
+    row_id: str,
+    column_key: str,
+    body: MatrixCellUpdateRequest,
+) -> dict[str, Any]:
+    actor = _actor(request)
+    repository = _require_research_repository(request)
+    cell = await asyncio.to_thread(
+        repository.update_matrix_cell,
+        owner_user_id=actor.user_id,
+        project_id=project_id,
+        row_id=row_id,
+        column_key=column_key,
+        value=body.value,
+        status=body.status,
+        note=body.note,
+    )
+    if cell is None:
+        raise HTTPException(status_code=404, detail="未找到证据矩阵单元格")
+    return cell
+
+
+@app.post("/api/v1/research/matrices/{project_id}/retry", status_code=202)
+async def retry_matrix_project(
+    request: Request,
+    project_id: str,
+) -> dict[str, Any]:
+    actor = _actor(request)
+    repository = _require_research_repository(request)
+    updated = await asyncio.to_thread(
+        repository.retry_matrix_project,
+        actor.user_id,
+        project_id,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="未找到证据矩阵")
+    return {"id": project_id, "status": "queued"}
+
+
 def _require_rag_service(request: Request) -> RagService:
     service: RagService = request.app.state.rag_service
     if not service.config.enabled:
@@ -1062,13 +1584,17 @@ def _require_rag_service(request: Request) -> RagService:
 @app.get("/api/v1/rag/status")
 async def rag_status(
     request: Request,
-    scope: Scope = Query(default="personal"),
+    scope: RagScope = Query(default="personal"),
     paper_id: str | None = Query(default=None, max_length=200),
 ) -> dict[str, Any]:
     actor = _actor(request)
-    dataset = await _scope_dataset(request, actor, scope)
     requested = [paper_id] if paper_id else None
-    allowed_ids, denied_ids = _allowed_paper_ids(dataset, requested)
+    allowed_ids, denied_ids = await _rag_allowed_paper_ids(
+        request,
+        actor,
+        scope,
+        requested,
+    )
     if paper_id and not allowed_ids:
         raise HTTPException(status_code=404, detail="论文不在当前可访问范围内")
     service: RagService = request.app.state.rag_service
@@ -1087,11 +1613,15 @@ async def rag_index(
 ) -> dict[str, Any]:
     actor = _actor(request)
     service = _require_rag_service(request)
-    if body.scope == "public" and not actor.is_admin:
+    if body.scope != "personal" and not actor.is_admin:
         raise HTTPException(status_code=403, detail="公共文献池索引需要管理员权限")
-    dataset = await _scope_dataset(request, actor, body.scope)
     requested = body.paper_ids or None
-    allowed_ids, denied_ids = _allowed_paper_ids(dataset, requested)
+    allowed_ids, denied_ids = await _rag_allowed_paper_ids(
+        request,
+        actor,
+        body.scope,
+        requested,
+    )
     if denied_ids:
         raise HTTPException(status_code=403, detail="请求包含无权访问或不在当前范围的论文")
     selected_ids = allowed_ids[:500]
@@ -1131,9 +1661,10 @@ async def rag_evidence(
         and body.year_from > body.year_to
     ):
         raise HTTPException(status_code=422, detail="year_from 不能大于 year_to")
-    dataset = await _scope_dataset(request, actor, body.scope)
-    allowed_ids, denied_ids = _allowed_paper_ids(
-        dataset,
+    allowed_ids, denied_ids = await _rag_allowed_paper_ids(
+        request,
+        actor,
+        body.scope,
         body.paper_ids or None,
     )
     if body.paper_ids and denied_ids:
@@ -1167,9 +1698,10 @@ async def rag_query(
         and body.year_from > body.year_to
     ):
         raise HTTPException(status_code=422, detail="year_from 不能大于 year_to")
-    dataset = await _scope_dataset(request, actor, body.scope)
-    allowed_ids, denied_ids = _allowed_paper_ids(
-        dataset,
+    allowed_ids, denied_ids = await _rag_allowed_paper_ids(
+        request,
+        actor,
+        body.scope,
         body.paper_ids or None,
     )
     if body.paper_ids and denied_ids:

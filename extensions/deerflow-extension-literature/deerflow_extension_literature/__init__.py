@@ -21,6 +21,8 @@ from deerflow_extension_api.plugins import (
     PluginContribution,
 )
 
+from .knowledge_middleware import LitFlowKnowledgeContributor
+
 DEFAULT_SERVICE_URL = "http://litflow-api:8090"
 
 
@@ -102,9 +104,10 @@ def _optional_integer(
     return value
 
 
-def _scope(payload: Mapping[str, Any]) -> str:
+def _scope(payload: Mapping[str, Any], *, allow_all: bool = False) -> str:
     value = payload.get("scope", "personal")
-    if value not in {"personal", "public"}:
+    allowed = {"personal", "public"} | ({"all"} if allow_all else set())
+    if value not in allowed:
         raise ValueError("Invalid field: scope")
     return value
 
@@ -126,6 +129,35 @@ def _paper_ids(payload: Mapping[str, Any]) -> list[str]:
     for item in value:
         if not isinstance(item, str) or len(item) > 200:
             raise ValueError("Invalid field: paper_ids")
+        cleaned = item.strip()
+        if cleaned and cleaned not in result:
+            result.append(cleaned)
+    return result
+
+
+def _safe_identifier(payload: Mapping[str, Any], key: str, maximum: int = 120) -> str:
+    value = _text(payload, key, maximum, required=True)
+    if not all(char.isalnum() or char in "-_" for char in value):
+        raise ValueError(f"Invalid field: {key}")
+    return value
+
+
+def _string_list(
+    payload: Mapping[str, Any],
+    key: str,
+    *,
+    maximum_items: int,
+    maximum_length: int,
+) -> list[str]:
+    value = payload.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > maximum_items:
+        raise ValueError(f"Invalid field: {key}")
+    result: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or len(item) > maximum_length:
+            raise ValueError(f"Invalid field: {key}")
         cleaned = item.strip()
         if cleaned and cleaned not in result:
             result.append(cleaned)
@@ -259,7 +291,18 @@ class LiteratureClient:
                 timeout=timeout,
             )
 
-        scope = _scope(payload)
+        scope = _scope(
+            payload,
+            allow_all=name in {
+                "rag_status",
+                "rag_index",
+                "rag_evidence",
+                "rag_answer",
+                "research_library",
+                "citation_expand",
+                "matrix_create",
+            },
+        )
         scope_query = urllib.parse.urlencode({"scope": scope})
         if name == "overview":
             return await call("GET", f"/api/v1/overview?{scope_query}")
@@ -424,6 +467,198 @@ class LiteratureClient:
                 "/api/v1/rag/upload",
                 upload_payload,
                 timeout=min(self.timeout, 30.0),
+            )
+        if name == "research_library":
+            query_params = {
+                "scope": scope,
+                "limit": _integer(payload, "limit", 200, 1, 500),
+            }
+            return await call(
+                "GET",
+                f"/api/v1/research/papers?{urllib.parse.urlencode(query_params)}",
+            )
+        if name == "citation_expand":
+            limit_mode = payload.get("limit_mode", "limited")
+            if limit_mode not in {"limited", "all"}:
+                raise ValueError("Invalid field: limit_mode")
+            if limit_mode == "all":
+                limit_per_seed = None
+            else:
+                selected_limit = payload.get("limit_per_seed", 15)
+                if (
+                    isinstance(selected_limit, bool)
+                    or not isinstance(selected_limit, int)
+                    or not 1 <= selected_limit <= 1_000_000_000
+                ):
+                    raise ValueError("Invalid field: limit_per_seed")
+                limit_per_seed = selected_limit
+            request_payload: dict[str, Any] = {
+                "seeds": _paper_ids(payload),
+                "direction": payload.get("direction", "both"),
+                "limit_mode": limit_mode,
+                "limit_per_seed": limit_per_seed,
+                "source": payload.get("source", "auto"),
+                "scope": scope,
+            }
+            if not request_payload["seeds"] or len(request_payload["seeds"]) > 20:
+                raise ValueError("Invalid field: seeds")
+            if request_payload["direction"] not in {"backward", "forward", "both"}:
+                raise ValueError("Invalid field: direction")
+            if request_payload["source"] not in {
+                "auto",
+                "openalex",
+                "semantic_scholar",
+                "opencitations",
+            }:
+                raise ValueError("Invalid field: source")
+            from_year = _optional_integer(payload, "year_from", 1900, 2100)
+            to_year = _optional_integer(payload, "year_to", 1900, 2100)
+            if from_year is not None:
+                request_payload["year_from"] = from_year
+            if to_year is not None:
+                request_payload["year_to"] = to_year
+            if from_year is not None and to_year is not None and from_year > to_year:
+                raise ValueError("year_from must not be greater than year_to")
+            return await call(
+                "POST",
+                "/api/v1/research/citations",
+                request_payload,
+            )
+        if name == "citation_list":
+            query_params = {"limit": _integer(payload, "limit", 12, 1, 50)}
+            return await call(
+                "GET",
+                f"/api/v1/research/citations?{urllib.parse.urlencode(query_params)}",
+            )
+        if name == "citation_get":
+            exploration_id = _safe_identifier(payload, "id")
+            return await call(
+                "GET",
+                f"/api/v1/research/citations/{urllib.parse.quote(exploration_id)}",
+            )
+        if name == "citation_import":
+            exploration_id = _safe_identifier(payload, "id")
+            candidate_ids = _string_list(
+                payload,
+                "candidate_ids",
+                maximum_items=100,
+                maximum_length=80,
+            )
+            if not candidate_ids:
+                raise ValueError("Invalid field: candidate_ids")
+            return await call(
+                "POST",
+                f"/api/v1/research/citations/{urllib.parse.quote(exploration_id)}/import",
+                {
+                    "candidate_ids": candidate_ids,
+                    "index": _boolean(payload, "index", False),
+                },
+                timeout=min(self.timeout, 30.0),
+            )
+        if name == "citation_decide":
+            exploration_id = _safe_identifier(payload, "id")
+            candidate_ids = _string_list(
+                payload,
+                "candidate_ids",
+                maximum_items=100,
+                maximum_length=80,
+            )
+            if not candidate_ids:
+                raise ValueError("Invalid field: candidate_ids")
+            decision = payload.get("decision", "ignored")
+            if decision not in {"candidate", "ignored", "imported"}:
+                raise ValueError("Invalid field: decision")
+            return await call(
+                "POST",
+                f"/api/v1/research/citations/{urllib.parse.quote(exploration_id)}/decision",
+                {
+                    "candidate_ids": candidate_ids,
+                    "decision": decision,
+                },
+            )
+        if name == "matrix_templates":
+            return await call("GET", "/api/v1/research/matrices/templates")
+        if name == "matrix_create":
+            paper_values = payload.get("paper_ids")
+            if paper_values is None:
+                paper_values = payload.get("papers")
+            papers = _paper_ids({"paper_ids": paper_values})
+            if not papers or len(papers) > 40:
+                raise ValueError("Invalid field: papers")
+            template = payload.get("template", "cs-ai")
+            if template != "cs-ai":
+                raise ValueError("Invalid field: template")
+            return await call(
+                "POST",
+                "/api/v1/research/matrices",
+                {
+                    "title": _text(payload, "title", 200, required=True),
+                    "research_question": _text(payload, "research_question", 2000),
+                    "papers": papers,
+                    "custom_fields": _string_list(
+                        payload,
+                        "custom_fields",
+                        maximum_items=8,
+                        maximum_length=80,
+                    ),
+                    "template": template,
+                    "scope": scope,
+                },
+            )
+        if name == "matrix_list":
+            query_params = {"limit": _integer(payload, "limit", 20, 1, 50)}
+            return await call(
+                "GET",
+                f"/api/v1/research/matrices?{urllib.parse.urlencode(query_params)}",
+            )
+        if name == "matrix_get":
+            project_id = _safe_identifier(payload, "id")
+            return await call(
+                "GET",
+                f"/api/v1/research/matrices/{urllib.parse.quote(project_id)}",
+            )
+        if name == "matrix_update_cell":
+            project_id = _safe_identifier(payload, "id")
+            row_id = _safe_identifier(payload, "row_id")
+            column_key = _safe_identifier(payload, "column_key")
+            status = payload.get("status", "verified")
+            if status not in {"unverified", "verified", "not_applicable", "insufficient"}:
+                raise ValueError("Invalid field: status")
+            return await call(
+                "POST",
+                (
+                    f"/api/v1/research/matrices/{urllib.parse.quote(project_id)}"
+                    f"/cells/{urllib.parse.quote(row_id)}/{urllib.parse.quote(column_key)}"
+                ),
+                {
+                    "value": _text(payload, "value", 12000),
+                    "status": status,
+                    "note": _text(payload, "note", 2000),
+                },
+            )
+        if name == "matrix_retry":
+            project_id = _safe_identifier(payload, "id")
+            return await call(
+                "POST",
+                f"/api/v1/research/matrices/{urllib.parse.quote(project_id)}/retry",
+                {},
+            )
+        if name == "matrix_survey":
+            project_id = _safe_identifier(payload, "id")
+            return await call(
+                "POST",
+                "/api/v1/survey-draft",
+                {
+                    "topic": _text(payload, "topic", 300, required=True),
+                    "k": _integer(payload, "k", 12, 1, 15),
+                    "focus": _text(payload, "focus", 1000),
+                    "style": "comparison",
+                    "save": True,
+                    "scope": "personal",
+                    "fulltext": True,
+                    "matrix_id": project_id,
+                },
+                timeout=min(self.timeout, 28.0),
             )
         if name == "list_surveys":
             query = urllib.parse.urlencode(
@@ -869,6 +1104,19 @@ def install(registry, config):
         "rag_evidence",
         "rag_answer",
         "rag_upload",
+        "research_library",
+        "citation_expand",
+        "citation_list",
+        "citation_get",
+        "citation_import",
+        "citation_decide",
+        "matrix_templates",
+        "matrix_create",
+        "matrix_list",
+        "matrix_get",
+        "matrix_update_cell",
+        "matrix_retry",
+        "matrix_survey",
         "list_surveys",
         "get_survey",
     )
@@ -892,3 +1140,4 @@ def install(registry, config):
     )
     if registry.plugin(contribution) is not True:
         raise RuntimeError("This host does not support full-stack literature plugins")
+    registry.middlewares(LitFlowKnowledgeContributor(client))

@@ -20,6 +20,10 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
   warning:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.7 2.5 17a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>',
+  chevronLeft:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>',
+  chevronRight:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>',
   empty:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg>',
 };
@@ -297,6 +301,45 @@ export function mountLiteratureWorkbench(root, context) {
     className: "lit-tabs",
     attrs: { role: "tablist", "aria-label": l("文献工作台视图", "Literature workbench views") },
   });
+  const tabsShell = make("div", { className: "lit-tabs-shell" });
+  const tabIndicator = make("span", {
+    className: "lit-tab-indicator no-transition",
+    attrs: { "aria-hidden": "true" },
+  });
+  const tabFadeLeft = make("span", {
+    className: "lit-tab-fade left",
+    attrs: { "aria-hidden": "true" },
+  });
+  const tabFadeRight = make("span", {
+    className: "lit-tab-fade right",
+    attrs: { "aria-hidden": "true" },
+  });
+  const tabPrevButton = make("button", {
+    className: "lit-tab-scroll prev",
+    attrs: {
+      type: "button",
+      "aria-label": l("查看左侧更多页签", "Show earlier tabs"),
+      disabled: true,
+    },
+  });
+  tabPrevButton.append(icon("chevronLeft", 16));
+  const tabNextButton = make("button", {
+    className: "lit-tab-scroll next",
+    attrs: {
+      type: "button",
+      "aria-label": l("查看右侧更多页签", "Show later tabs"),
+      disabled: true,
+    },
+  });
+  tabNextButton.append(icon("chevronRight", 16));
+  tabs.append(tabIndicator);
+  tabsShell.append(
+    tabs,
+    tabFadeLeft,
+    tabFadeRight,
+    tabPrevButton,
+    tabNextButton,
+  );
   const healthSummary = make("summary", { className: "lit-health neutral", attrs: { "aria-live": "polite" } });
   healthSummary.append(make("span", { className: "lit-health-dot" }), make("span", { text: l("正在检查服务", "Checking services") }));
   const healthPanel = make("div", { className: "lit-health-panel" });
@@ -335,6 +378,8 @@ export function mountLiteratureWorkbench(root, context) {
   const tabConfig = [
     { id: "overview", icon: "sparkles", zh: "总览", en: "Overview" },
     { id: "search", icon: "search", zh: "文献检索", en: "Search" },
+    { id: "citation", icon: "graph", zh: "引文雪球", en: "Citation snowball" },
+    { id: "matrix", icon: "file", zh: "证据矩阵", en: "Evidence matrix" },
     { id: "evolution", icon: "chart", zh: "主题演化", en: "Topic evolution" },
     { id: "graph", icon: "graph", zh: "知识图谱", en: "Knowledge graph" },
     { id: "rag", icon: "sparkles", zh: "智能问答", en: "RAG Q&A" },
@@ -369,14 +414,235 @@ export function mountLiteratureWorkbench(root, context) {
     panelMap.set(item.id, panel);
     panels.append(panel);
   }
+
+  const tabMotionQuery = window.matchMedia
+    ? window.matchMedia("(prefers-reduced-motion: reduce)")
+    : { matches: false };
+  let tabIndicatorReady = false;
+  let tabLayoutFrame = null;
+  let tabMagnifyFrame = null;
+  let tabMagnifyPointerX = null;
+  let tabScrollFrame = null;
+  let tabDrag = null;
+  let suppressNextTabClick = false;
+
+  function updateTabIndicator(animate = true) {
+    const activeButton = [...tabButtons.values()].find((button) =>
+      button.classList.contains("active"),
+    );
+    if (!activeButton) return;
+    const shouldAnimate = animate && tabIndicatorReady;
+    tabIndicator.classList.toggle("no-transition", !shouldAnimate);
+    tabIndicator.style.width = `${activeButton.offsetWidth}px`;
+    tabIndicator.style.height = `${activeButton.offsetHeight}px`;
+    tabIndicator.style.transform = `translate3d(${activeButton.offsetLeft}px, ${activeButton.offsetTop}px, 0)`;
+    if (!shouldAnimate) {
+      window.requestAnimationFrame(() => tabIndicator.classList.remove("no-transition"));
+    }
+    tabIndicatorReady = true;
+  }
+
+  function updateTabOverflowState() {
+    const maxScroll = Math.max(0, tabs.scrollWidth - tabs.clientWidth);
+    const hasOverflow = maxScroll > 2;
+    const canScrollLeft = hasOverflow && tabs.scrollLeft > 2;
+    const canScrollRight = hasOverflow && tabs.scrollLeft < maxScroll - 2;
+    tabsShell.classList.toggle("has-overflow", hasOverflow);
+    tabsShell.classList.toggle("can-scroll-left", canScrollLeft);
+    tabsShell.classList.toggle("can-scroll-right", canScrollRight);
+    tabPrevButton.disabled = !canScrollLeft;
+    tabNextButton.disabled = !canScrollRight;
+  }
+
+  function refreshTabLayout(animateIndicator = false) {
+    if (!active()) return;
+    updateTabIndicator(animateIndicator);
+    updateTabOverflowState();
+  }
+
+  function scheduleTabLayoutRefresh(animateIndicator = false) {
+    if (tabLayoutFrame !== null) window.cancelAnimationFrame(tabLayoutFrame);
+    tabLayoutFrame = window.requestAnimationFrame(() => {
+      tabLayoutFrame = null;
+      refreshTabLayout(animateIndicator);
+    });
+  }
+
+  function ensureActiveTabVisible(behavior = "smooth") {
+    const activeButton = [...tabButtons.values()].find((button) =>
+      button.classList.contains("active"),
+    );
+    if (!activeButton || tabs.scrollWidth <= tabs.clientWidth + 2) return;
+    const inset = tabsShell.classList.contains("has-overflow") ? 42 : 10;
+    const buttonLeft = activeButton.offsetLeft;
+    const buttonRight = buttonLeft + activeButton.offsetWidth;
+    const viewLeft = tabs.scrollLeft;
+    const viewRight = viewLeft + tabs.clientWidth;
+    let target = null;
+    if (buttonLeft < viewLeft + inset) {
+      target = Math.max(0, buttonLeft - inset);
+    } else if (buttonRight > viewRight - inset) {
+      target = Math.min(
+        tabs.scrollWidth - tabs.clientWidth,
+        buttonRight - tabs.clientWidth + inset,
+      );
+    }
+    if (target !== null && Math.abs(target - tabs.scrollLeft) > 1) {
+      tabs.scrollTo({
+        left: target,
+        behavior: tabMotionQuery.matches ? "auto" : behavior,
+      });
+    }
+  }
+
+  function scrollTabsBy(direction) {
+    if (tabs.scrollWidth <= tabs.clientWidth + 2) return;
+    const distance = Math.max(170, Math.round(tabs.clientWidth * 0.58));
+    tabs.scrollBy({
+      left: direction * distance,
+      behavior: tabMotionQuery.matches ? "auto" : "smooth",
+    });
+  }
+
+  function resetTabMagnification() {
+    tabMagnifyPointerX = null;
+    for (const button of tabButtons.values()) {
+      button.style.removeProperty("--tab-magnify");
+    }
+  }
+
+  function applyTabMagnification(clientX) {
+    if (tabMotionQuery.matches) {
+      resetTabMagnification();
+      return;
+    }
+    const radius = 105;
+    for (const button of tabButtons.values()) {
+      const rect = button.getBoundingClientRect();
+      const center = rect.left + rect.width / 2;
+      const proximity = Math.max(0, 1 - Math.abs(clientX - center) / radius);
+      const scale = 1 + 0.045 * proximity * proximity;
+      button.style.setProperty("--tab-magnify", scale.toFixed(4));
+    }
+  }
+
+  tabPrevButton.addEventListener(
+    "click",
+    () => scrollTabsBy(-1),
+    { signal: lifecycle },
+  );
+  tabNextButton.addEventListener(
+    "click",
+    () => scrollTabsBy(1),
+    { signal: lifecycle },
+  );
+  tabs.addEventListener(
+    "scroll",
+    () => {
+      if (tabScrollFrame !== null) return;
+      tabScrollFrame = window.requestAnimationFrame(() => {
+        tabScrollFrame = null;
+        updateTabOverflowState();
+      });
+    },
+    { passive: true, signal: lifecycle },
+  );
+  tabs.addEventListener(
+    "wheel",
+    (event) => {
+      if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      const maxScroll = Math.max(0, tabs.scrollWidth - tabs.clientWidth);
+      if (maxScroll <= 2 || event.deltaY === 0) return;
+      const canMove = event.deltaY > 0
+        ? tabs.scrollLeft < maxScroll - 1
+        : tabs.scrollLeft > 1;
+      if (!canMove) return;
+      event.preventDefault();
+      tabs.scrollLeft += event.deltaY;
+    },
+    { passive: false, signal: lifecycle },
+  );
+  tabs.addEventListener(
+    "pointermove",
+    (event) => {
+      if (tabDrag && event.pointerId === tabDrag.pointerId) {
+        const delta = event.clientX - tabDrag.startX;
+        if (!tabDrag.moved && Math.abs(delta) >= 6) {
+          tabDrag.moved = true;
+          tabs.classList.add("is-dragging");
+          tabs.setPointerCapture?.(event.pointerId);
+        }
+        if (tabDrag.moved) {
+          event.preventDefault();
+          tabs.scrollLeft = tabDrag.scrollLeft - delta;
+        }
+        return;
+      }
+      if (event.pointerType !== "mouse") return;
+      tabMagnifyPointerX = event.clientX;
+      if (tabMagnifyFrame !== null) return;
+      tabMagnifyFrame = window.requestAnimationFrame(() => {
+        tabMagnifyFrame = null;
+        if (tabMagnifyPointerX !== null) applyTabMagnification(tabMagnifyPointerX);
+      });
+    },
+    { signal: lifecycle },
+  );
+  tabs.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (
+        event.pointerType !== "mouse"
+        || event.button !== 0
+        || tabs.scrollWidth <= tabs.clientWidth + 2
+      ) {
+        return;
+      }
+      tabDrag = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        scrollLeft: tabs.scrollLeft,
+        moved: false,
+      };
+    },
+    { signal: lifecycle },
+  );
+  const finishTabDrag = (event) => {
+    if (!tabDrag || (event && event.pointerId !== tabDrag.pointerId)) return;
+    const moved = tabDrag.moved;
+    tabDrag = null;
+    tabs.classList.remove("is-dragging");
+    if (moved) {
+      suppressNextTabClick = true;
+      window.setTimeout(() => {
+        suppressNextTabClick = false;
+      }, 0);
+    }
+  };
+  tabs.addEventListener("pointerup", finishTabDrag, { signal: lifecycle });
+  tabs.addEventListener("pointercancel", finishTabDrag, { signal: lifecycle });
+  tabs.addEventListener("pointerleave", resetTabMagnification, { signal: lifecycle });
+  tabs.addEventListener(
+    "click",
+    (event) => {
+      if (!suppressNextTabClick) return;
+      suppressNextTabClick = false;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+    { capture: true, signal: lifecycle },
+  );
   tabs.addEventListener(
     "keydown",
     (event) => {
-      if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
       const order = tabConfig.map((item) => item.id);
       const current = order.findIndex((id) => tabButtons.get(id).classList.contains("active"));
-      const direction = event.key === "ArrowRight" ? 1 : -1;
-      const next = (current + direction + order.length) % order.length;
+      const next = event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? order.length - 1
+          : (current + (event.key === "ArrowRight" ? 1 : -1) + order.length) % order.length;
       event.preventDefault();
       void selectTab(order[next]);
       tabButtons.get(order[next]).focus();
@@ -384,7 +650,20 @@ export function mountLiteratureWorkbench(root, context) {
     { signal: lifecycle },
   );
 
-  navigationRow.append(tabs, workbenchControls);
+  if (typeof ResizeObserver === "function") {
+    const tabResizeObserver = new ResizeObserver(() => scheduleTabLayoutRefresh(false));
+    tabResizeObserver.observe(tabsShell);
+    lifecycle.addEventListener("abort", () => tabResizeObserver.disconnect(), { once: true });
+  }
+  window.addEventListener("resize", () => scheduleTabLayoutRefresh(false), {
+    passive: true,
+    signal: lifecycle,
+  });
+  if (document.fonts?.ready) {
+    void document.fonts.ready.then(() => scheduleTabLayoutRefresh(false));
+  }
+
+  navigationRow.append(tabsShell, workbenchControls);
   shell.append(offlineBanner, navigationRow, scopeNotice, panels);
   root.append(styleLink, shell);
 
@@ -424,6 +703,18 @@ export function mountLiteratureWorkbench(root, context) {
   let ragTaskTracker = false;
   let ragTaskProgressKey = "";
   let disabledSeries = new Set();
+  let researchPapers = [];
+  let researchPapersLoaded = false;
+  let researchPapersLoading = false;
+  let citationCurrent = null;
+  let citationList = [];
+  let citationPollTimer = null;
+  let citationGeneration = 0;
+  let citationVisibleCount = 50;
+  let matrixCurrent = null;
+  let matrixList = [];
+  let matrixPollTimer = null;
+  let matrixGeneration = 0;
 
   const offline = (error) => {
     offlineBanner.hidden = false;
@@ -497,6 +788,21 @@ export function mountLiteratureWorkbench(root, context) {
     ragSubmit.disabled = false;
     ragSubmit.lastElementChild.textContent = l("检索并回答", "Answer question");
     ragSubmit.firstElementChild.classList.remove("spin");
+    clearResearchPolling();
+    researchPapers = [];
+    researchPapersLoaded = false;
+    citationCurrent = null;
+    citationVisibleCount = 50;
+    citationList = [];
+    matrixCurrent = null;
+    matrixList = [];
+    resetResearchPickers();
+    citationGeneration += 1;
+    matrixGeneration += 1;
+    renderCitationCurrent();
+    renderCitationHistory();
+    renderMatrixCurrent();
+    renderMatrixHistory();
     searchMeta.textContent = "";
     searchResults.replaceChildren();
     graphCanvas.replaceChildren();
@@ -616,12 +922,21 @@ export function mountLiteratureWorkbench(root, context) {
       button.setAttribute("aria-selected", selected ? "true" : "false");
       panelMap.get(tabId).hidden = !selected;
     }
+    updateTabIndicator(true);
+    ensureActiveTabVisible();
+    updateTabOverflowState();
     analyticsView.setActive(id === "overview");
     if (id === "overview") await analyticsView.load();
     if (id === "evolution" && !evolution) await loadEvolution();
     if (id === "graph" && !graphData && !graphLoading) await runGraph();
     if (id === "rag") await loadRagStatus(true, true);
     if (id === "survey") await loadHistory();
+    if (id === "citation") {
+      await Promise.allSettled([loadResearchPapers(), loadCitationHistory()]);
+    }
+    if (id === "matrix") {
+      await Promise.allSettled([loadResearchPapers(), loadMatrixHistory()]);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -2563,6 +2878,1389 @@ export function mountLiteratureWorkbench(root, context) {
         { signal: lifecycle },
       );
       historyList.append(button);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Citation snowball & evidence matrix
+  // ---------------------------------------------------------------------------
+  function clearCitationPolling() {
+    if (citationPollTimer !== null) {
+      window.clearTimeout(citationPollTimer);
+      citationPollTimer = null;
+    }
+  }
+
+  function clearMatrixPolling() {
+    if (matrixPollTimer !== null) {
+      window.clearTimeout(matrixPollTimer);
+      matrixPollTimer = null;
+    }
+  }
+
+  function clearResearchPolling() {
+    clearCitationPolling();
+    clearMatrixPolling();
+  }
+
+  function researchStatusLabel(status) {
+    const labels = {
+      queued: l("排队中", "Queued"),
+      running: l("处理中", "Running"),
+      succeeded: l("已完成", "Completed"),
+      completed: l("已完成", "Completed"),
+      partial: l("部分完成", "Partially completed"),
+      failed: l("失败", "Failed"),
+      no_evidence: l("缺少全文证据", "No full-text evidence"),
+    };
+    return labels[status] || status || "—";
+  }
+
+  function researchStatusTone(status) {
+    if (["succeeded", "completed"].includes(status)) return "good";
+    if (["failed"].includes(status)) return "bad";
+    if (["queued", "running"].includes(status)) return "info";
+    return "warn";
+  }
+
+  function createResearchPaperPicker(maxSelected) {
+    const selected = new Set();
+    const search = make("input", {
+      className: "lit-input",
+      attrs: {
+        type: "search",
+        placeholder: l("筛选当前文献库中的论文…", "Filter papers in the current library…"),
+        "aria-label": l("筛选候选论文", "Filter candidate papers"),
+      },
+    });
+    const list = make("div", {
+      className: "research-paper-list",
+      attrs: { role: "group", "aria-label": l("选择论文", "Select papers") },
+    });
+    const meta = make("span", {
+      className: "research-picker-meta",
+      text: l(`最多选择 ${maxSelected} 篇`, `Select up to ${maxSelected}`),
+    });
+    const element = make("div", { className: "research-picker" }, [search, meta, list]);
+    let papers = [];
+
+    function render() {
+      const query = search.value.trim().toLowerCase();
+      list.replaceChildren();
+      const visible = papers.filter((paper) => {
+        if (!query) return true;
+        return [paper.title, paper.authors, paper.venue, paper.doi]
+          .filter(Boolean)
+          .some((value) => String(value).toLowerCase().includes(query));
+      });
+      if (!visible.length) {
+        list.append(
+          make("p", {
+            className: "history-empty",
+            text: papers.length
+              ? l("没有匹配的论文", "No matching papers")
+              : l("当前范围还没有论文", "No papers in the current scope"),
+          }),
+        );
+      }
+      for (const paper of visible) {
+        const checkbox = make("input", {
+          attrs: { type: "checkbox", value: paper.id },
+        });
+        checkbox.checked = selected.has(paper.id);
+        checkbox.addEventListener(
+          "change",
+          () => {
+            if (checkbox.checked && selected.size >= maxSelected) {
+              checkbox.checked = false;
+              meta.textContent = l(
+                `最多选择 ${maxSelected} 篇，请先取消一篇`,
+                `Select up to ${maxSelected}; remove one first`,
+              );
+              meta.classList.add("warn");
+              return;
+            }
+            if (checkbox.checked) selected.add(paper.id);
+            else selected.delete(paper.id);
+            meta.classList.remove("warn");
+            meta.textContent = l(
+              `已选择 ${selected.size} / ${maxSelected} 篇`,
+              `${selected.size} / ${maxSelected} selected`,
+            );
+          },
+          { signal: lifecycle },
+        );
+        const title = make("strong", { text: paper.title || l("未命名论文", "Untitled paper") });
+        const detail = [paper.year, paper.venue, paper.doi ? `DOI ${paper.doi}` : ""]
+          .filter(Boolean)
+          .join(" · ");
+        list.append(
+          make("label", { className: "research-paper-option" }, [
+            checkbox,
+            make("span", {}, [
+              title,
+              make("small", { text: detail || l("暂无出版信息", "No publication metadata") }),
+            ]),
+          ]),
+        );
+      }
+    }
+
+    search.addEventListener("input", render, { signal: lifecycle });
+    return {
+      element,
+      setPapers(nextPapers) {
+        papers = Array.isArray(nextPapers) ? nextPapers : [];
+        const visibleIds = new Set(papers.map((paper) => paper.id));
+        for (const id of [...selected]) {
+          if (!visibleIds.has(id)) selected.delete(id);
+        }
+        meta.classList.remove("warn");
+        meta.textContent = l(
+          `已选择 ${selected.size} / ${maxSelected} 篇`,
+          `${selected.size} / ${maxSelected} selected`,
+        );
+        render();
+      },
+      selectedIds() {
+        return [...selected];
+      },
+      clear() {
+        selected.clear();
+        search.value = "";
+        meta.classList.remove("warn");
+        meta.textContent = l(`最多选择 ${maxSelected} 篇`, `Select up to ${maxSelected}`);
+        render();
+      },
+    };
+  }
+
+  const citationPicker = createResearchPaperPicker(8);
+  const matrixPicker = createResearchPaperPicker(20);
+
+  function resetResearchPickers() {
+    citationPicker.clear();
+    matrixPicker.clear();
+  }
+
+  async function loadResearchPapers(force = false) {
+    if (researchPapersLoading) return;
+    if (researchPapersLoaded && !force) {
+      citationPicker.setPapers(researchPapers);
+      matrixPicker.setPapers(researchPapers);
+      return;
+    }
+    researchPapersLoading = true;
+    const requestScope = activeScope;
+    try {
+      const data = await callScopedBackend("research_library", { limit: 300 });
+      if (!active() || requestScope !== activeScope) return;
+      researchPapers = data.items || [];
+      researchPapersLoaded = true;
+      citationPicker.setPapers(researchPapers);
+      matrixPicker.setPapers(researchPapers);
+    } catch (error) {
+      if (!active() || requestScope !== activeScope) return;
+      citationPicker.setPapers([]);
+      matrixPicker.setPapers([]);
+      citationMessage.replaceChildren(
+        make("div", { className: "banner error" }, [
+          icon("warning", 16),
+          make("div", { className: "banner-copy" }, [
+            make("span", { text: truncate(error?.message || String(error), 220) }),
+          ]),
+        ]),
+      );
+    } finally {
+      if (active() && requestScope === activeScope) researchPapersLoading = false;
+    }
+  }
+
+  // ----------------------------- 引文雪球 -----------------------------
+  const citationPanel = panelMap.get("citation");
+  const citationHead = make("div", { className: "section-head" }, [
+    make("div", {}, [
+      make("h3", { text: l("引文雪球探索器", "Citation snowball explorer") }),
+      make("p", {
+        text: l(
+          "以种子论文向前追踪施引文献、向后追踪参考文献。候选论文先进入暂存区，确认后才写入个人文献库。",
+          "Trace citing and cited papers from seed papers. Candidates stay in a staging area until you import them into your library.",
+        ),
+      }),
+    ]),
+  ]);
+  const citationFormCard = make("div", { className: "surface-card" });
+  const citationForm = make("form", { className: "research-form" });
+  const citationSeedField = make("div", { className: "field span-2" }, [
+    make("span", { text: l("种子论文", "Seed papers") }),
+    citationPicker.element,
+  ]);
+  const citationDirection = make("select", { className: "lit-select", attrs: { name: "direction" } }, [
+    make("option", { text: l("双向扩展", "Both directions"), attrs: { value: "both" } }),
+    make("option", { text: l("向后：参考文献", "Backward: references"), attrs: { value: "backward" } }),
+    make("option", { text: l("向前：施引文献", "Forward: citing papers"), attrs: { value: "forward" } }),
+  ]);
+  const citationSource = make("select", { className: "lit-select", attrs: { name: "source" } }, [
+    make("option", { text: l("自动选择并回退", "Automatic with fallback"), attrs: { value: "auto" } }),
+    make("option", { text: "OpenAlex", attrs: { value: "openalex" } }),
+    make("option", { text: "Semantic Scholar", attrs: { value: "semantic_scholar" } }),
+    make("option", { text: "OpenCitations（仅参考文献）", attrs: { value: "opencitations" } }),
+  ]);
+  const citationLimit = make("select", { className: "lit-select", attrs: { name: "limit" } }, [
+    make("option", { text: "10", attrs: { value: "10" } }),
+    make("option", { text: "15", attrs: { value: "15" } }),
+    make("option", { text: "25", attrs: { value: "25" } }),
+    make("option", { text: "40", attrs: { value: "40" } }),
+    make("option", { text: l("所有", "All"), attrs: { value: "all" } }),
+    make("option", { text: l("自定义", "Custom"), attrs: { value: "custom" } }),
+  ]);
+  citationLimit.value = "15";
+  const citationCustomLimit = make("input", {
+    className: "lit-input",
+    attrs: {
+      type: "number",
+      min: "1",
+      max: "1000000000",
+      step: "1",
+      inputmode: "numeric",
+      placeholder: l("输入正整数", "Enter a positive integer"),
+    },
+  });
+  const citationCustomLimitField = make("label", {
+    className: "field",
+    attrs: { hidden: true },
+  }, [
+    make("span", { text: l("自定义上限", "Custom limit") }),
+    citationCustomLimit,
+  ]);
+  const citationLimitHint = make("p", {
+    className: "research-limit-hint span-2",
+    attrs: { "aria-live": "polite" },
+  });
+
+  function updateCitationLimitControls() {
+    const custom = citationLimit.value === "custom";
+    citationCustomLimitField.hidden = !custom;
+    citationCustomLimit.required = custom;
+    if (citationLimit.value === "all") {
+      citationLimitHint.textContent = l(
+        "返回所选数据源能够提供的全部结果，不设置 LitFlow 数量上限；数据量较大时可能需要较长时间。",
+        "Return every result available from the selected source without a LitFlow cap. Large citation lists may take longer.",
+      );
+      citationLimitHint.classList.add("warn");
+    } else if (custom) {
+      citationLimitHint.textContent = l(
+        "请输入正整数。若输入值大于实际参考文献或施引文献数量，将返回全部可用结果。",
+        "Enter a positive integer. If it exceeds the available references or citations, all available results are returned.",
+      );
+      citationLimitHint.classList.remove("warn");
+    } else {
+      citationLimitHint.textContent = l(
+        "每篇种子在每个方向最多保留该数量；实际不足该数量时返回全部。",
+        "Keep at most this many results per seed and direction; if fewer exist, all are returned.",
+      );
+      citationLimitHint.classList.remove("warn");
+    }
+  }
+
+  citationLimit.addEventListener("change", updateCitationLimitControls, { signal: lifecycle });
+  updateCitationLimitControls();
+  const citationYearFrom = make("input", {
+    className: "lit-input",
+    attrs: { type: "number", min: "1900", max: "2100", placeholder: l("起始年份", "From year") },
+  });
+  const citationYearTo = make("input", {
+    className: "lit-input",
+    attrs: { type: "number", min: "1900", max: "2100", placeholder: l("结束年份", "To year") },
+  });
+  const citationSubmit = make("button", {
+    className: "lit-button primary",
+    attrs: { type: "submit" },
+  });
+  citationSubmit.append(icon("graph", 16), make("span", { text: l("开始扩展", "Explore citations") }));
+  citationForm.append(
+    citationSeedField,
+    make("label", { className: "field" }, [make("span", { text: l("扩展方向", "Direction") }), citationDirection]),
+    make("label", { className: "field" }, [make("span", { text: l("引文数据源", "Citation source") }), citationSource]),
+    make("label", { className: "field" }, [make("span", { text: l("每篇每方向上限", "Limit per direction") }), citationLimit]),
+    citationCustomLimitField,
+    citationLimitHint,
+    make("label", { className: "field" }, [make("span", { text: l("起始年份（可选）", "From year (optional)") }), citationYearFrom]),
+    make("label", { className: "field" }, [make("span", { text: l("结束年份（可选）", "To year (optional)") }), citationYearTo]),
+    make("div", { className: "form-actions span-2" }, [citationSubmit]),
+  );
+  citationFormCard.append(citationForm);
+  const citationMessage = make("div", { className: "research-message", attrs: { "aria-live": "polite" } });
+  const citationResult = make("div", { className: "research-result", attrs: { hidden: true } });
+  const citationHistory = make("div", { className: "research-history" });
+  citationPanel.append(
+    citationHead,
+    citationFormCard,
+    citationMessage,
+    citationResult,
+    make("div", { className: "research-history-wrap" }, [
+      make("h4", { text: l("最近探索", "Recent explorations") }),
+      citationHistory,
+    ]),
+  );
+
+  async function runCitationSnowball() {
+    const seeds = citationPicker.selectedIds();
+    if (!seeds.length) {
+      citationMessage.replaceChildren(
+        make("div", { className: "banner warn" }, [
+          icon("warning", 16),
+          make("div", { className: "banner-copy" }, [
+            make("span", { text: l("请至少选择一篇种子论文。", "Select at least one seed paper.") }),
+          ]),
+        ]),
+      );
+      return;
+    }
+    const fromYear = citationYearFrom.value ? Number(citationYearFrom.value) : null;
+    const toYear = citationYearTo.value ? Number(citationYearTo.value) : null;
+    if (fromYear !== null && toYear !== null && fromYear > toYear) {
+      citationMessage.replaceChildren(
+        make("div", { className: "banner warn" }, [
+          icon("warning", 16),
+          make("div", { className: "banner-copy" }, [
+            make("span", { text: l("起始年份不能晚于结束年份。", "The from year cannot exceed the to year.") }),
+          ]),
+        ]),
+      );
+      return;
+    }
+    let limitMode = "limited";
+    let limitPerSeed = null;
+    if (citationLimit.value === "all") {
+      limitMode = "all";
+    } else if (citationLimit.value === "custom") {
+      const parsed = Number(citationCustomLimit.value);
+      if (
+        !citationCustomLimit.value.trim() ||
+        !Number.isInteger(parsed) ||
+        parsed < 1 ||
+        parsed > 1_000_000_000
+      ) {
+        citationMessage.replaceChildren(
+          make("div", { className: "banner warn" }, [
+            icon("warning", 16),
+            make("div", { className: "banner-copy" }, [
+              make("span", {
+                text: l(
+                  "自定义上限必须是 1～1,000,000,000 之间的整数。",
+                  "The custom limit must be an integer between 1 and 1,000,000,000.",
+                ),
+              }),
+            ]),
+          ]),
+        );
+        citationCustomLimit.focus();
+        return;
+      }
+      limitPerSeed = parsed;
+    } else {
+      limitPerSeed = Number(citationLimit.value);
+    }
+    citationGeneration += 1;
+    const generation = citationGeneration;
+    citationSubmit.disabled = true;
+    citationSubmit.lastElementChild.textContent = l("正在创建…", "Creating…");
+    citationMessage.replaceChildren();
+    try {
+      const payload = {
+        paper_ids: seeds,
+        direction: citationDirection.value,
+        source: citationSource.value,
+        limit_mode: limitMode,
+        limit_per_seed: limitPerSeed,
+      };
+      if (fromYear !== null) payload.year_from = fromYear;
+      if (toYear !== null) payload.year_to = toYear;
+      const data = await callScopedBackend("citation_expand", payload);
+      if (!active() || generation !== citationGeneration) return;
+      citationCurrent = data;
+      citationVisibleCount = 50;
+      renderCitationCurrent();
+      scheduleCitationPoll();
+      void loadCitationHistory(true);
+    } catch (error) {
+      if (!active() || generation !== citationGeneration) return;
+      citationMessage.replaceChildren(
+        make("div", { className: "banner error" }, [
+          icon("warning", 16),
+          make("div", { className: "banner-copy" }, [
+            make("strong", { text: l("创建引文探索失败", "Failed to create citation exploration") }),
+            make("span", { text: truncate(error?.message || String(error), 240) }),
+          ]),
+        ]),
+      );
+    } finally {
+      if (active() && generation === citationGeneration) {
+        citationSubmit.disabled = false;
+        citationSubmit.lastElementChild.textContent = l("开始扩展", "Explore citations");
+      }
+    }
+  }
+
+  citationForm.addEventListener(
+    "submit",
+    (event) => {
+      event.preventDefault();
+      void runCitationSnowball();
+    },
+    { signal: lifecycle },
+  );
+
+  function scheduleCitationPoll() {
+    clearCitationPolling();
+    if (!citationCurrent || !["queued", "running"].includes(citationCurrent.status)) return;
+    const generation = citationGeneration;
+    citationPollTimer = window.setTimeout(async () => {
+      citationPollTimer = null;
+      if (!active() || generation !== citationGeneration || activeTab !== "citation") return;
+      try {
+        const data = await context.callBackend("citation_get", { id: citationCurrent.id });
+        if (!active() || generation !== citationGeneration) return;
+        citationCurrent = data;
+        renderCitationCurrent();
+        if (["queued", "running"].includes(data.status)) scheduleCitationPoll();
+        else void loadCitationHistory(true);
+      } catch (error) {
+        if (!active() || generation !== citationGeneration) return;
+        citationMessage.replaceChildren(
+          make("div", { className: "banner error" }, [
+            icon("warning", 16),
+            make("div", { className: "banner-copy" }, [
+              make("span", { text: truncate(error?.message || String(error), 220) }),
+            ]),
+          ]),
+        );
+      }
+    }, 1800);
+  }
+
+  async function loadCitation(id) {
+    citationGeneration += 1;
+    const generation = citationGeneration;
+    clearCitationPolling();
+    citationMessage.replaceChildren();
+    try {
+      const data = await context.callBackend("citation_get", { id });
+      if (!active() || generation !== citationGeneration) return;
+      citationCurrent = data;
+      citationVisibleCount = 50;
+      renderCitationCurrent();
+      scheduleCitationPoll();
+      citationResult.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (error) {
+      if (!active() || generation !== citationGeneration) return;
+      citationMessage.replaceChildren(
+        make("div", { className: "banner error" }, [
+          icon("warning", 16),
+          make("div", { className: "banner-copy" }, [
+            make("span", { text: truncate(error?.message || String(error), 220) }),
+          ]),
+        ]),
+      );
+    }
+  }
+
+  async function loadCitationHistory(force = false) {
+    if (citationList.length && !force) {
+      renderCitationHistory();
+      return;
+    }
+    try {
+      const data = await context.callBackend("citation_list", { limit: 12 });
+      if (!active()) return;
+      citationList = data.items || [];
+      renderCitationHistory();
+    } catch {
+      citationList = [];
+      renderCitationHistory();
+    }
+  }
+
+  function renderCitationHistory() {
+    citationHistory.replaceChildren();
+    if (!citationList.length) {
+      citationHistory.append(
+        make("p", {
+          className: "history-empty",
+          text: l("还没有引文探索记录。", "No citation explorations yet."),
+        }),
+      );
+      return;
+    }
+    for (const item of citationList) {
+      const seeds = (item.seeds || []).map((seed) => seed.title).filter(Boolean);
+      const button = make("button", { className: "research-history-item", attrs: { type: "button" } });
+      button.append(
+        make("span", { className: "research-history-top" }, [
+          make("strong", { text: truncate(seeds[0] || l("未命名种子", "Untitled seed"), 72) }),
+          make("span", {
+            className: `pill ${researchStatusTone(item.status)}`,
+            text: researchStatusLabel(item.status),
+          }),
+        ]),
+        make("span", {
+          className: "history-meta",
+          text: l(
+            `${seeds.length} 篇种子 · ${item.candidateCount || 0} 篇候选 · ${item.direction} · 每篇每方向 ${item.limitMode === "all" ? "所有" : (item.limitPerSeed ?? "—")}`,
+            `${seeds.length} seeds · ${item.candidateCount || 0} candidates · ${item.direction} · per direction ${item.limitMode === "all" ? "all" : (item.limitPerSeed ?? "—")}`,
+          ),
+        }),
+      );
+      button.addEventListener("click", () => void loadCitation(item.id), { signal: lifecycle });
+      citationHistory.append(button);
+    }
+  }
+
+  function citationRelationLabel(type) {
+    if (type === "reference") return l("种子论文引用了它", "Cited by a seed paper");
+    if (type === "citing") return l("它引用了种子论文", "Cites a seed paper");
+    return type;
+  }
+
+  function renderCitationCurrent() {
+    citationResult.replaceChildren();
+    if (!citationCurrent) {
+      citationResult.hidden = true;
+      return;
+    }
+    citationResult.hidden = false;
+    const data = citationCurrent;
+    const candidates = data.candidates || [];
+    const header = make("div", { className: "result-head" }, [
+      make("div", {}, [
+        make("span", { className: "eyebrow", text: l("引文探索", "Citation exploration") }),
+        make("h3", { text: (data.seeds || []).map((seed) => seed.title).filter(Boolean).slice(0, 2).join(" · ") || data.id }),
+      ]),
+      make("div", { className: "mini-badges" }, [
+        make("span", {
+          className: `pill ${researchStatusTone(data.status)}`,
+          text: researchStatusLabel(data.status),
+        }),
+        make("span", { className: "mini-badge", text: `${candidates.length} ${l("篇候选", "candidates")}` }),
+        make("span", {
+          className: "mini-badge",
+          text: data.limitMode === "all"
+            ? l("每篇每方向：所有", "Per seed/direction: all")
+            : l(`每篇每方向：${data.limitPerSeed ?? "—"}`, `Per seed/direction: ${data.limitPerSeed ?? "—"}`),
+        }),
+        make("span", { className: "mini-badge", text: data.source || "auto" }),
+      ]),
+    ]);
+    citationResult.append(header);
+    if (data.error) {
+      citationResult.append(
+        make("div", { className: "banner error" }, [
+          icon("warning", 16),
+          make("div", { className: "banner-copy" }, [
+            make("strong", { text: l("本次探索发生错误", "The exploration reported an error") }),
+            make("span", { text: data.error }),
+          ]),
+        ]),
+      );
+    }
+    if ((data.warnings || []).length) {
+      const details = make("details", { className: "data-details research-warnings" });
+      details.append(
+        make("summary", { text: l(`数据源提示 · ${data.warnings.length} 条`, `Source notices · ${data.warnings.length}`) }),
+        make("ul", {}, data.warnings.map((item) => make("li", { text: item }))),
+      );
+      citationResult.append(details);
+    }
+    if (["queued", "running"].includes(data.status)) {
+      const progress = data.progress || {};
+      const stageLabels = {
+        resolving: l("正在解析种子论文", "Resolving the seed paper"),
+        fetching_references: l("正在获取参考文献", "Fetching references"),
+        fetching_citations: l("正在获取施引文献", "Fetching citing papers"),
+        fetching_reference_metadata: l("正在补充参考文献元数据", "Fetching reference metadata"),
+        completed_direction: l("已完成一个扩展方向", "Finished one direction"),
+        failed_direction: l("当前方向的数据源不可用", "Sources unavailable for this direction"),
+      };
+      const progressParts = [];
+      if (progress.seedTitle) {
+        progressParts.push(l(`种子：${truncate(progress.seedTitle, 58)}`, `Seed: ${truncate(progress.seedTitle, 58)}`));
+      }
+      if (progress.directionLabel) progressParts.push(progress.directionLabel);
+      if (progress.totalDirections) {
+        progressParts.push(
+          l(
+            `方向 ${Math.min((progress.completedDirections || 0) + 1, progress.totalDirections)}/${progress.totalDirections}`,
+            `Direction ${Math.min((progress.completedDirections || 0) + 1, progress.totalDirections)}/${progress.totalDirections}`,
+          ),
+        );
+      }
+      if (progress.fetched !== undefined) {
+        progressParts.push(
+          progress.total
+            ? l(`已获取 ${progress.fetched}/${progress.total}`, `${progress.fetched}/${progress.total} fetched`)
+            : l(`已获取 ${progress.fetched} 条`, `${progress.fetched} fetched`),
+        );
+      }
+      if (progress.pages) {
+        progressParts.push(l(`第 ${progress.pages} 页`, `page ${progress.pages}`));
+      }
+      citationResult.append(
+        make("div", { className: "banner research-progress" }, [
+          icon("refresh", 17),
+          make("div", { className: "banner-copy" }, [
+            make("strong", {
+              text: stageLabels[progress.stage] || l("正在查询引文关系与论文元数据", "Fetching citation links and paper metadata"),
+            }),
+            make("span", {
+              text: progressParts.length
+                ? progressParts.join(" · ")
+                : l("页面会自动刷新进度。", "This view refreshes automatically."),
+            }),
+          ]),
+        ]),
+      );
+      return;
+    }
+    if (!candidates.length) {
+      citationResult.append(
+        emptyState(
+          l("没有获得候选论文", "No candidate papers"),
+          l(
+            "可以查看数据源提示、改选其他方向或稍后重试。上游限流不会被标记为“没有引用”。",
+            "Review source notices, try another direction, or retry later. Upstream rate limits are not treated as proof of no citations.",
+          ),
+        ),
+      );
+      return;
+    }
+    const list = make("div", { className: "citation-candidate-list" });
+    const visibleCandidates = candidates.slice(0, citationVisibleCount);
+    for (const candidate of visibleCandidates) {
+      const card = make("article", {
+        className: `citation-candidate ${candidate.decision === "ignored" ? "ignored" : ""}`,
+      });
+      const title = isHttpUrl(candidate.url)
+        ? make("a", {
+            className: "citation-candidate-title",
+            text: candidate.title || l("未命名论文", "Untitled paper"),
+            attrs: { href: candidate.url, target: "_blank", rel: "noopener noreferrer" },
+          })
+        : make("strong", { className: "citation-candidate-title", text: candidate.title || l("未命名论文", "Untitled paper") });
+      const badges = make("div", { className: "mini-badges" });
+      for (const relation of candidate.relationTypes || []) {
+        badges.append(make("span", { className: "mini-badge accent", text: citationRelationLabel(relation) }));
+      }
+      if (candidate.decision === "imported") {
+        badges.append(make("span", { className: "pill good", text: l("已导入文献库", "Imported") }));
+      } else if (candidate.decision === "ignored") {
+        badges.append(make("span", { className: "pill warn", text: l("已忽略", "Ignored") }));
+      }
+      const meta = [candidate.year, candidate.venue, `${candidate.citations || 0} ${l("次引用", "citations")}`]
+        .filter(Boolean)
+        .join(" · ");
+      const sourceLine = (candidate.sources || []).join(" · ");
+      const seedLine = (candidate.seedTitles || []).join("；");
+      const actions = make("div", { className: "citation-candidate-actions" });
+      if (candidate.decision !== "imported") {
+        const importButton = make("button", {
+          className: "lit-button primary compact",
+          attrs: { type: "button" },
+        });
+        importButton.append(icon("book", 14), make("span", { text: l("导入文献库", "Import to library") }));
+        importButton.addEventListener(
+          "click",
+          async () => {
+            importButton.disabled = true;
+            try {
+              await context.callBackend("citation_import", {
+                id: data.id,
+                candidate_ids: [candidate.id],
+                index: false,
+              });
+              if (!active()) return;
+              await loadCitation(data.id);
+              await loadResearchPapers(true);
+              citationMessage.replaceChildren();
+            } catch (error) {
+              citationMessage.replaceChildren(
+                make("div", { className: "banner error" }, [
+                  icon("warning", 16),
+                  make("div", { className: "banner-copy" }, [
+                    make("span", { text: truncate(error?.message || String(error), 240) }),
+                  ]),
+                ]),
+              );
+            } finally {
+              if (active()) importButton.disabled = false;
+            }
+          },
+          { signal: lifecycle },
+        );
+        actions.append(importButton);
+      }
+      if (candidate.decision !== "ignored") {
+        const ignoreButton = make("button", {
+          className: "lit-button ghost compact",
+          attrs: { type: "button" },
+          text: l("忽略", "Ignore"),
+        });
+        ignoreButton.addEventListener(
+          "click",
+          async () => {
+            ignoreButton.disabled = true;
+            try {
+              await context.callBackend("citation_decide", {
+                id: data.id,
+                candidate_ids: [candidate.id],
+                decision: "ignored",
+              });
+              if (active()) await loadCitation(data.id);
+            } finally {
+              if (active()) ignoreButton.disabled = false;
+            }
+          },
+          { signal: lifecycle },
+        );
+        actions.append(ignoreButton);
+      }
+      card.append(
+        make("div", { className: "citation-candidate-head" }, [title, badges]),
+        make("div", { className: "paper-meta", text: meta }),
+        make("div", { className: "citation-route", text: sourceLine ? `${l("来源", "Source")}：${sourceLine}` : "" }),
+        seedLine ? make("div", { className: "citation-route", text: `${l("关联种子", "Seed link")}：${seedLine}` }) : null,
+        candidate.abstract ? make("p", { className: "citation-abstract", text: truncate(candidate.abstract, 360) }) : null,
+        actions,
+      );
+      list.append(card);
+    }
+    citationResult.append(list);
+    if (visibleCandidates.length < candidates.length) {
+      const remaining = candidates.length - visibleCandidates.length;
+      const loadMore = make("button", {
+        className: "lit-button research-load-more",
+        attrs: { type: "button" },
+      });
+      loadMore.append(
+        icon("refresh", 15),
+        make("span", {
+          text: l(
+            `再加载 50 篇（剩余 ${remaining} 篇）`,
+            `Load 50 more (${remaining} remaining)`,
+          ),
+        }),
+      );
+      loadMore.addEventListener(
+        "click",
+        () => {
+          citationVisibleCount += 50;
+          renderCitationCurrent();
+        },
+        { signal: lifecycle },
+      );
+      citationResult.append(loadMore);
+    }
+  }
+
+  // ----------------------------- 证据矩阵 -----------------------------
+  const matrixPanel = panelMap.get("matrix");
+  const matrixHead = make("div", { className: "section-head" }, [
+    make("div", {}, [
+      make("h3", { text: l("证据矩阵／文献对比板", "Evidence matrix / comparison board") }),
+      make("p", {
+        text: l(
+          "把多篇论文的方法、数据集、结果、局限和复现资源整理成可编辑表格。每个 AI 单元格都附原文证据，确认后才适合用于正式综述。",
+          "Extract methods, datasets, results, limitations and reproducibility into an editable table. Every AI cell carries source evidence and remains a draft until confirmed.",
+        ),
+      }),
+    ]),
+  ]);
+  const matrixFormCard = make("div", { className: "surface-card" });
+  const matrixForm = make("form", { className: "research-form" });
+  const matrixTitle = make("input", {
+    className: "lit-input",
+    attrs: {
+      type: "text",
+      required: true,
+      maxlength: "200",
+      placeholder: l("例如：GraphRAG 方法对比", "e.g. GraphRAG method comparison"),
+    },
+  });
+  matrixTitle.value = l("证据矩阵", "Evidence matrix");
+  const matrixQuestion = make("textarea", {
+    className: "lit-textarea",
+    attrs: {
+      rows: "3",
+      maxlength: "2000",
+      placeholder: l(
+        "这些论文在方法、数据集、结果和局限上有哪些可比较差异？",
+        "How do these papers compare on methods, datasets, results and limitations?",
+      ),
+    },
+  });
+  const matrixCustomFields = make("input", {
+    className: "lit-input",
+    attrs: {
+      type: "text",
+      maxlength: "500",
+      placeholder: l("可选：理论依据, 计算成本（用逗号分隔）", "Optional: theory, compute cost (comma separated)"),
+    },
+  });
+  const matrixSubmit = make("button", {
+    className: "lit-button primary",
+    attrs: { type: "submit" },
+  });
+  matrixSubmit.append(icon("sparkles", 16), make("span", { text: l("创建并抽取证据", "Create and extract") }));
+  matrixForm.append(
+    make("label", { className: "field" }, [make("span", { text: l("矩阵标题", "Matrix title") }), matrixTitle]),
+    make("label", { className: "field" }, [make("span", { text: l("补充字段（可选）", "Additional fields (optional)") }), matrixCustomFields]),
+    make("label", { className: "field span-2" }, [make("span", { text: l("研究问题", "Research question") }), matrixQuestion]),
+    make("div", { className: "field span-2" }, [
+      make("span", { text: l("对比论文", "Papers to compare") }),
+      matrixPicker.element,
+    ]),
+    make("div", { className: "form-actions span-2" }, [matrixSubmit]),
+  );
+  matrixFormCard.append(matrixForm);
+  const matrixMessage = make("div", { className: "research-message", attrs: { "aria-live": "polite" } });
+  const matrixResult = make("div", { className: "research-result", attrs: { hidden: true } });
+  const matrixSurveyOutput = make("div", { className: "matrix-survey-output", attrs: { hidden: true } });
+  const matrixHistory = make("div", { className: "research-history" });
+  matrixPanel.append(
+    matrixHead,
+    matrixFormCard,
+    matrixMessage,
+    matrixResult,
+    make("div", { className: "research-history-wrap" }, [
+      make("h4", { text: l("最近矩阵", "Recent matrices") }),
+      matrixHistory,
+    ]),
+  );
+  matrixResult.after(matrixSurveyOutput);
+
+  async function createEvidenceMatrix() {
+    const papers = matrixPicker.selectedIds();
+    if (!papers.length) {
+      matrixMessage.replaceChildren(
+        make("div", { className: "banner warn" }, [
+          icon("warning", 16),
+          make("div", { className: "banner-copy" }, [
+            make("span", { text: l("请至少选择一篇论文。", "Select at least one paper.") }),
+          ]),
+        ]),
+      );
+      return;
+    }
+    matrixGeneration += 1;
+    const generation = matrixGeneration;
+    matrixSubmit.disabled = true;
+    matrixSubmit.lastElementChild.textContent = l("正在创建…", "Creating…");
+    matrixMessage.replaceChildren();
+    try {
+      const customFields = matrixCustomFields.value
+        .split(/[,，]/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const data = await callScopedBackend("matrix_create", {
+        title: matrixTitle.value.trim() || l("证据矩阵", "Evidence matrix"),
+        research_question: matrixQuestion.value.trim(),
+        paper_ids: papers,
+        custom_fields: customFields,
+        template: "cs-ai",
+      });
+      if (!active() || generation !== matrixGeneration) return;
+      matrixCurrent = data;
+      renderMatrixCurrent();
+      scheduleMatrixPoll();
+      void loadMatrixHistory(true);
+    } catch (error) {
+      if (!active() || generation !== matrixGeneration) return;
+      matrixMessage.replaceChildren(
+        make("div", { className: "banner error" }, [
+          icon("warning", 16),
+          make("div", { className: "banner-copy" }, [
+            make("strong", { text: l("创建证据矩阵失败", "Failed to create evidence matrix") }),
+            make("span", { text: truncate(error?.message || String(error), 240) }),
+          ]),
+        ]),
+      );
+    } finally {
+      if (active() && generation === matrixGeneration) {
+        matrixSubmit.disabled = false;
+        matrixSubmit.lastElementChild.textContent = l("创建并抽取证据", "Create and extract");
+      }
+    }
+  }
+
+  matrixForm.addEventListener(
+    "submit",
+    (event) => {
+      event.preventDefault();
+      void createEvidenceMatrix();
+    },
+    { signal: lifecycle },
+  );
+
+  function scheduleMatrixPoll() {
+    clearMatrixPolling();
+    if (!matrixCurrent || !["queued", "running"].includes(matrixCurrent.status)) return;
+    const generation = matrixGeneration;
+    matrixPollTimer = window.setTimeout(async () => {
+      matrixPollTimer = null;
+      if (!active() || generation !== matrixGeneration || activeTab !== "matrix") return;
+      try {
+        const data = await context.callBackend("matrix_get", { id: matrixCurrent.id });
+        if (!active() || generation !== matrixGeneration) return;
+        matrixCurrent = data;
+        renderMatrixCurrent();
+        if (["queued", "running"].includes(data.status)) scheduleMatrixPoll();
+        else void loadMatrixHistory(true);
+      } catch (error) {
+        if (!active() || generation !== matrixGeneration) return;
+        matrixMessage.replaceChildren(
+          make("div", { className: "banner error" }, [
+            icon("warning", 16),
+            make("div", { className: "banner-copy" }, [
+              make("span", { text: truncate(error?.message || String(error), 220) }),
+            ]),
+          ]),
+        );
+      }
+    }, 1800);
+  }
+
+  async function loadMatrix(id) {
+    matrixGeneration += 1;
+    const generation = matrixGeneration;
+    clearMatrixPolling();
+    matrixMessage.replaceChildren();
+    try {
+      const data = await context.callBackend("matrix_get", { id });
+      if (!active() || generation !== matrixGeneration) return;
+      matrixCurrent = data;
+      renderMatrixCurrent();
+      scheduleMatrixPoll();
+      matrixResult.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (error) {
+      if (!active() || generation !== matrixGeneration) return;
+      matrixMessage.replaceChildren(
+        make("div", { className: "banner error" }, [
+          icon("warning", 16),
+          make("div", { className: "banner-copy" }, [
+            make("span", { text: truncate(error?.message || String(error), 220) }),
+          ]),
+        ]),
+      );
+    }
+  }
+
+  async function loadMatrixHistory(force = false) {
+    if (matrixList.length && !force) {
+      renderMatrixHistory();
+      return;
+    }
+    try {
+      const data = await context.callBackend("matrix_list", { limit: 20 });
+      if (!active()) return;
+      matrixList = data.items || [];
+      renderMatrixHistory();
+    } catch {
+      matrixList = [];
+      renderMatrixHistory();
+    }
+  }
+
+  function renderMatrixHistory() {
+    matrixHistory.replaceChildren();
+    if (!matrixList.length) {
+      matrixHistory.append(
+        make("p", {
+          className: "history-empty",
+          text: l("还没有证据矩阵。", "No evidence matrices yet."),
+        }),
+      );
+      return;
+    }
+    for (const item of matrixList) {
+      const button = make("button", { className: "research-history-item", attrs: { type: "button" } });
+      button.append(
+        make("span", { className: "research-history-top" }, [
+          make("strong", { text: truncate(item.title, 72) }),
+          make("span", {
+            className: `pill ${researchStatusTone(item.status)}`,
+            text: researchStatusLabel(item.status),
+          }),
+        ]),
+        make("span", {
+          className: "history-meta",
+          text: l(
+            `${item.rowCount || 0} 篇论文 · ${item.verifiedCount || 0} 项已确认`,
+            `${item.rowCount || 0} papers · ${item.verifiedCount || 0} confirmed`,
+          ),
+        }),
+      );
+      button.addEventListener("click", () => void loadMatrix(item.id), { signal: lifecycle });
+      matrixHistory.append(button);
+    }
+  }
+
+  function matrixCellTone(status) {
+    if (status === "verified") return "good";
+    if (status === "unverified") return "warn";
+    return "muted";
+  }
+
+  function matrixCellLabel(status) {
+    const labels = {
+      verified: l("人工已确认", "Confirmed"),
+      unverified: l("AI 草稿 · 待确认", "AI draft · review"),
+      insufficient: l("资料不足", "Insufficient evidence"),
+      not_applicable: l("不适用", "Not applicable"),
+      queued: l("等待抽取", "Waiting"),
+    };
+    return labels[status] || status || "—";
+  }
+
+  async function saveMatrixCell(row, column, textarea, status, button) {
+    if (!matrixCurrent) return;
+    button.disabled = true;
+    try {
+      const result = await context.callBackend("matrix_update_cell", {
+        id: matrixCurrent.id,
+        row_id: row.id,
+        column_key: column.key,
+        value: textarea.value,
+        status,
+        note: row.cells[column.key]?.note || "",
+      });
+      if (!active()) return;
+      row.cells[column.key] = result;
+      renderMatrixCurrent();
+    } catch (error) {
+      if (!active()) return;
+      matrixMessage.replaceChildren(
+        make("div", { className: "banner error" }, [
+          icon("warning", 16),
+          make("div", { className: "banner-copy" }, [
+            make("span", { text: truncate(error?.message || String(error), 220) }),
+          ]),
+        ]),
+      );
+    } finally {
+      if (active()) button.disabled = false;
+    }
+  }
+
+  function downloadResearchFile(filename, content, mimeType) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const anchor = make("a", { attrs: { href: url, download: filename, hidden: true } });
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function exportMatrixCsv(data) {
+    const escapeCell = (value) => `"${String(value || "").replaceAll('"', '""')}"`;
+    const columns = data.columns || [];
+    const lines = [
+      ["论文", "年份", ...columns.map((column) => column.name)].map(escapeCell).join(","),
+    ];
+    for (const row of data.rows || []) {
+      lines.push(
+        [
+          row.title,
+          row.year || "",
+          ...columns.map((column) => {
+            const cell = row.cells?.[column.key] || {};
+            return `${cell.value || ""} [${matrixCellLabel(cell.status)}]`;
+          }),
+        ]
+          .map(escapeCell)
+          .join(","),
+      );
+    }
+    downloadResearchFile(`${data.id}-evidence-matrix.csv`, `\ufeff${lines.join("\n")}`, "text/csv;charset=utf-8");
+  }
+
+  function exportMatrixMarkdown(data) {
+    const columns = data.columns || [];
+    const clean = (value) => String(value || "").replaceAll("|", "\\|").replace(/\s+/g, " ").trim();
+    const lines = [
+      `# ${data.title}`,
+      "",
+      data.researchQuestion || "",
+      "",
+      `| ${l("论文", "Paper")} | ${columns.map((column) => clean(column.name)).join(" | ")} |`,
+      `| ${Array.from({ length: columns.length + 1 }, () => "---").join(" | ")} |`,
+    ];
+    for (const row of data.rows || []) {
+      lines.push(
+        `| ${clean(row.title)} | ${columns
+          .map((column) => {
+            const cell = row.cells?.[column.key] || {};
+            return `${clean(cell.value)}（${matrixCellLabel(cell.status)}）`;
+          })
+          .join(" | ")} |`,
+      );
+    }
+    downloadResearchFile(`${data.id}-evidence-matrix.md`, lines.join("\n"), "text/markdown;charset=utf-8");
+  }
+
+  async function generateMatrixSurvey(data, button) {
+    button.disabled = true;
+    matrixSurveyOutput.hidden = false;
+    matrixSurveyOutput.replaceChildren(
+      make("div", { className: "banner research-progress" }, [
+        icon("refresh", 17),
+        make("div", { className: "banner-copy" }, [
+          make("strong", { text: l("正在基于人工确认的矩阵单元格生成综述", "Generating a survey from confirmed matrix cells") }),
+          make("span", { text: l("只使用状态为“人工已确认”的内容。", "Only cells marked as confirmed are used.") }),
+        ]),
+      ]),
+    );
+    try {
+      const result = await context.callBackend("matrix_survey", {
+        id: data.id,
+        topic: data.title,
+        focus: data.researchQuestion || "",
+        k: 12,
+      });
+      if (!active()) return;
+      const card = make("article", { className: "markdown-card matrix-survey-card" });
+      const head = make("div", { className: "result-head" }, [
+        make("div", {}, [
+          make("span", { className: "eyebrow", text: l("矩阵驱动的综述草稿", "Matrix-grounded survey draft") }),
+          make("h3", { text: result.topic || data.title }),
+        ]),
+        make("div", { className: "mini-badges" }, [
+          make("span", {
+            className: `pill ${result.dryRun ? "warn" : "good"}`,
+            text: result.dryRun ? l("证据草稿", "Evidence draft") : l("LLM 生成", "LLM generated"),
+          }),
+          make("span", {
+            className: "mini-badge",
+            text: l(
+              `${result.rag?.matrixEvidenceCount || 0} 项已确认证据`,
+              `${result.rag?.matrixEvidenceCount || 0} confirmed items`,
+            ),
+          }),
+          result.saved ? make("span", { className: "mini-badge", text: l("已保存", "Saved") }) : null,
+        ]),
+      ]);
+      const copy = make("button", { className: "lit-button compact", attrs: { type: "button" } });
+      copy.append(icon("copy", 14), make("span", { text: l("复制 Markdown", "Copy Markdown") }));
+      copy.addEventListener(
+        "click",
+        async () => {
+          try {
+            await navigator.clipboard.writeText(result.draftMarkdown || "");
+            copy.lastElementChild.textContent = l("已复制", "Copied");
+          } catch {
+            copy.lastElementChild.textContent = l("复制失败", "Copy failed");
+          }
+        },
+        { signal: lifecycle },
+      );
+      const body = make("div", { className: "markdown-body" });
+      renderMarkdown(body, result.draftMarkdown || "");
+      matrixSurveyOutput.replaceChildren(card);
+      card.append(head, make("div", { className: "result-actions" }, [copy]), body);
+      matrixSurveyOutput.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (error) {
+      if (!active()) return;
+      matrixSurveyOutput.replaceChildren(
+        make("div", { className: "banner error" }, [
+          icon("warning", 16),
+          make("div", { className: "banner-copy" }, [
+            make("strong", { text: l("无法从证据矩阵生成综述", "Unable to generate a survey from the matrix") }),
+            make("span", { text: truncate(error?.message || String(error), 260) }),
+          ]),
+        ]),
+      );
+    } finally {
+      if (active()) button.disabled = false;
+    }
+  }
+
+  function renderMatrixCurrent() {
+    matrixResult.replaceChildren();
+    if (!matrixCurrent) {
+      matrixResult.hidden = true;
+      return;
+    }
+    matrixResult.hidden = false;
+    const data = matrixCurrent;
+    const columns = data.columns || [];
+    const rows = data.rows || [];
+    const header = make("div", { className: "result-head" }, [
+      make("div", {}, [
+        make("span", { className: "eyebrow", text: l("证据矩阵", "Evidence matrix") }),
+        make("h3", { text: data.title || l("未命名矩阵", "Untitled matrix") }),
+      ]),
+      make("div", { className: "mini-badges" }, [
+        make("span", {
+          className: `pill ${researchStatusTone(data.status)}`,
+          text: researchStatusLabel(data.status),
+        }),
+        make("span", { className: "mini-badge", text: `${rows.length} ${l("篇论文", "papers")}` }),
+        make("span", { className: "mini-badge", text: `${data.verifiedCount || 0} ${l("项已确认", "confirmed")}` }),
+        data.extractorModel ? make("span", { className: "mini-badge", text: data.extractorModel }) : null,
+      ]),
+    ]);
+    const actions = make("div", { className: "result-actions" });
+    const exportCsv = make("button", { className: "lit-button", attrs: { type: "button" } });
+    exportCsv.append(icon("file", 15), make("span", { text: l("导出 CSV", "Export CSV") }));
+    exportCsv.addEventListener("click", () => exportMatrixCsv(data), { signal: lifecycle });
+    const exportMd = make("button", { className: "lit-button", attrs: { type: "button" } });
+    exportMd.append(icon("copy", 15), make("span", { text: l("导出 Markdown", "Export Markdown") }));
+    exportMd.addEventListener("click", () => exportMatrixMarkdown(data), { signal: lifecycle });
+    const refresh = refreshButton(l("刷新", "Refresh"), () => void loadMatrix(data.id), lifecycle);
+    actions.append(exportCsv, exportMd, refresh);
+    if ((data.verifiedCount || 0) > 0) {
+      const surveyButton = make("button", { className: "lit-button primary", attrs: { type: "button" } });
+      surveyButton.append(icon("sparkles", 15), make("span", { text: l("基于已确认证据生成综述", "Generate from confirmed evidence") }));
+      surveyButton.addEventListener(
+        "click",
+        () => void generateMatrixSurvey(data, surveyButton),
+        { signal: lifecycle },
+      );
+      actions.append(surveyButton);
+    }
+    if (["partial", "failed", "completed"].includes(data.status) && rows.some((row) => row.status === "no_evidence" || row.status === "failed")) {
+      const retry = make("button", { className: "lit-button", attrs: { type: "button" } });
+      retry.append(icon("refresh", 15), make("span", { text: l("重试未完成论文", "Retry unfinished papers") }));
+      retry.addEventListener(
+        "click",
+        async () => {
+          retry.disabled = true;
+          try {
+            await context.callBackend("matrix_retry", { id: data.id });
+            if (active()) await loadMatrix(data.id);
+          } finally {
+            if (active()) retry.disabled = false;
+          }
+        },
+        { signal: lifecycle },
+      );
+      actions.append(retry);
+    }
+    matrixResult.append(header, actions);
+    if (data.researchQuestion) {
+      matrixResult.append(make("p", { className: "matrix-question", text: data.researchQuestion }));
+    }
+    if (["queued", "running"].includes(data.status)) {
+      matrixResult.append(
+        make("div", { className: "banner research-progress" }, [
+          icon("refresh", 17),
+          make("div", { className: "banner-copy" }, [
+            make("strong", { text: l("正在逐篇抽取证据", "Extracting evidence paper by paper") }),
+            make("span", { text: l("只有配置了 LLM 的论文才会生成结构化结论；无索引论文会明确标记。", "Structured extraction runs when the LLM is configured; papers without an index are marked explicitly.") }),
+          ]),
+        ]),
+      );
+    }
+    if (!rows.length) {
+      matrixResult.append(emptyState(l("矩阵尚未生成", "Matrix not ready"), l("请稍后刷新。", "Refresh in a moment.")));
+    } else {
+      const tableWrap = make("div", { className: "matrix-table-wrap" });
+      const table = make("table", { className: "evidence-matrix-table" });
+      const thead = make("thead");
+      const headerRow = make("tr", {}, [
+        make("th", { text: l("论文", "Paper") }),
+        ...columns.map((column) =>
+          make("th", {}, [
+            make("strong", { text: column.name }),
+            column.description ? make("small", { text: column.description }) : null,
+          ]),
+        ),
+      ]);
+      thead.append(headerRow);
+      const tbody = make("tbody");
+      for (const row of rows) {
+        const tr = make("tr");
+        const paperCell = make("td", { className: "matrix-paper-cell" }, [
+          make("strong", { text: row.title || l("未命名论文", "Untitled paper") }),
+          make("span", { text: row.year || "—" }),
+          make("span", {
+            className: `pill ${researchStatusTone(row.status)}`,
+            text: researchStatusLabel(row.status),
+          }),
+          row.error ? make("small", { className: "matrix-row-error", text: row.error }) : null,
+        ]);
+        tr.append(paperCell);
+        for (const column of columns) {
+          const cell = row.cells?.[column.key] || { value: "", status: "queued", evidence: [] };
+          const textarea = make("textarea", {
+            className: "matrix-cell-input",
+            attrs: {
+              rows: "5",
+              "aria-label": `${row.title} · ${column.name}`,
+              placeholder: l("资料不足，可人工补充", "Insufficient evidence; add a manual note"),
+            },
+          });
+          textarea.value = cell.value || "";
+          const cellHead = make("div", { className: "matrix-cell-head" }, [
+            make("span", {
+              className: `pill ${matrixCellTone(cell.status)}`,
+              text: matrixCellLabel(cell.status),
+            }),
+            cell.confidence ? make("span", { className: "mini-badge", text: l(`置信度 ${cell.confidence}`, `confidence ${cell.confidence}`) }) : null,
+            cell.updatedBy === "user" ? make("span", { className: "mini-badge", text: l("人工", "human") }) : null,
+          ]);
+          const controls = make("div", { className: "matrix-cell-actions" });
+          const save = make("button", {
+            className: "lit-button ghost compact",
+            attrs: { type: "button" },
+            text: l("保存草稿", "Save draft"),
+          });
+          save.addEventListener("click", () => void saveMatrixCell(row, column, textarea, "unverified", save), { signal: lifecycle });
+          const confirm = make("button", {
+            className: "lit-button primary compact",
+            attrs: { type: "button" },
+            text: l("确认", "Confirm"),
+          });
+          confirm.addEventListener("click", () => void saveMatrixCell(row, column, textarea, "verified", confirm), { signal: lifecycle });
+          const notApplicable = make("button", {
+            className: "lit-button ghost compact",
+            attrs: { type: "button" },
+            text: l("不适用", "N/A"),
+          });
+          notApplicable.addEventListener("click", () => void saveMatrixCell(row, column, textarea, "not_applicable", notApplicable), { signal: lifecycle });
+          controls.append(save, confirm, notApplicable);
+          const evidence = cell.evidence || [];
+          const evidenceNodes = [];
+          if (cell.note) evidenceNodes.push(make("p", { className: "matrix-cell-note", text: cell.note }));
+          if (evidence.length) {
+            const details = make("details", { className: "matrix-evidence" });
+            details.append(make("summary", { text: l(`${evidence.length} 条原文证据`, `${evidence.length} source passages`) }));
+            for (const item of evidence) {
+              const page = item.pageStart
+                ? `p.${item.pageStart}${item.pageEnd && item.pageEnd !== item.pageStart ? `-${item.pageEnd}` : ""}`
+                : l("无页码", "no page");
+              details.append(
+                make("div", { className: "matrix-evidence-item" }, [
+                  make("strong", { text: [page, item.section, item.subsection].filter(Boolean).join(" · ") }),
+                  make("blockquote", { text: truncate(item.quote || "", 900) }),
+                ]),
+              );
+            }
+            evidenceNodes.push(details);
+          }
+          const td = make("td", { className: "matrix-cell" }, [
+            cellHead,
+            textarea,
+            controls,
+            ...evidenceNodes,
+          ]);
+          tr.append(td);
+        }
+        tbody.append(tr);
+      }
+      table.append(thead, tbody);
+      tableWrap.append(table);
+      matrixResult.append(tableWrap);
     }
   }
 

@@ -25,6 +25,10 @@ litflow-worker（常驻）
   ├─ APScheduler 每日定时采集（默认 03:00 Asia/Shanghai）
   ├─ 消费 PostgreSQL 任务队列
   └─ 执行采集、索引重建、图谱重建、数据导出
+
+litflow-research-worker（常驻）
+  ├─ 消费引文雪球探索任务并聚合多来源引用关系
+  └─ 消费证据矩阵任务，读取 RAG 分块并生成带证据的结构化单元格
 ```
 
 ## 快速启动
@@ -80,6 +84,7 @@ PostgreSQL，并同步到 Neo4j。后续数据采集会持久化到 PostgreSQL�
 | `litflow-redis` | `litflow-redis` | 无（容器内 6379） | 流式响应桥接与运行状态缓存 |
 | `litflow-api` | `litflow-api` | `127.0.0.1:8090` | FastAPI 领域服务 |
 | `litflow-worker` | `litflow-worker` | 无 | 定时采集与后台任务 |
+| `litflow-research-worker` | `litflow-research-worker` | 无 | 引文雪球探索与证据矩阵抽取 |
 | `litflow-rag-worker` | `litflow-rag-worker` | 无 | 全文下载、Docling/RAG-Anything 解析、切块与向量索引 |
 | `neo4j` | `litflow-neo4j` | `127.0.0.1:7475 / 7688` | Browser / Bolt |
 | `postgres` | `litflow-postgres` | `127.0.0.1:5433` | 主数据、任务队列与 pgvector 证据索引 |
@@ -101,6 +106,10 @@ SiliconFlow API。
 - **知识图谱**：论文、主题、作者、机构/会议、关键词、年份节点及共现/归属/发表关系。
 - **综述生成**：主题上下文构建、代表论文证据表、OpenAI 兼容 LLM 调用、无密钥证据化降级、
   PostgreSQL 历史持久化。
+- **引文雪球**：从种子论文向前追踪施引文献、向后追踪参考文献，多数据源自动回退；
+  候选先进入暂存区，人工确认后才导入个人文献库。
+- **证据矩阵**：将多篇论文的方法、数据集、结果、局限和复现资源抽取为可编辑对比表，
+  每个 AI 单元格附页码和原文证据，人工确认后可驱动综述生成。
 - **任务调度**：每日定时采集、手动触发采集、索引重建、图谱重建、数据集导出。
 - **离线处理**：论文快照、主题汇总、主题演化、主题知识图谱 CSV、作者合作网络与
   作者-机构数据集导出。
@@ -123,6 +132,23 @@ Worker 使用 RAG-Anything 的 Docling 解析适配器（`raganything==1.4.4`、
 - 实时查看索引进度（已完成、成功、失败、处理中、排队和重试），任务运行期间每 2 秒自动同步；
 - 一键为当前范围论文创建索引任务，或上传 PDF/TXT/Markdown；
 - 输入研究问题，查看回答及对应的论文、页码、章节和原文片段。
+
+### 主对话知识库模式
+
+主对话输入框工具栏提供“知识库”（摊开的书）开关，默认关闭，并按会话保存在浏览器本地：
+
+- **关闭**：正常对话，不触发 RAG 检索，RAG 工具不会暴露给当前模型调用；
+- **开启**：Gateway 在模型调用前强制检索 `scope=all`（当前用户个人库与公共池并集，
+  去重后取 6 条证据），把证据注入当前对话模型调用；回答继续使用用户当前选择的
+  模型与推理深度，并以 `[E#]` 标注引用；
+- 回答下方展示可折叠的“知识库证据 · N 条”卡片，包含论文、年份、页码/章节、原文片段
+  和来源链接，刷新或重新进入会话后仍保留；
+- 当前可访问范围没有已索引论文时提示“暂无索引 · 去建立”并跳转文献工作台，
+  不会自动创建索引任务。
+
+实现链路为：前端会话级开关 → Gateway `LitFlowKnowledgeMiddleware` →
+`/api/v1/rag/evidence` → 证据注入当前模型调用 → 引用清洗与证据元数据写回最终
+`AIMessage` → 前端折叠证据卡片。
 
 主要接口：
 
@@ -148,6 +174,54 @@ docker compose exec litflow-api python -m app.rag.cli evaluate `
 
 50 条种子评测集可用 `literature-service/scripts/build_rag_eval_dataset.py` 重新生成；
 详细结果和限制见 `docs/RAG_PoC报告.md`。
+
+## 科研证据工作台
+
+工作台新增“引文雪球”和“证据矩阵”两个页签，相关数据保存在 PostgreSQL 的
+`research` schema，由 `litflow-research-worker` 异步处理。
+
+页签导航使用工作台容器宽度驱动：空间充足时完整展示，临界宽度时自动压缩间距与内边距；
+仍无法容纳时提供左右渐隐、滚动箭头、鼠标滚轮和触控板横向滚动，当前页签会自动滚入
+可视区域；更窄时切换为多行布局。选中背景使用平滑滑动胶囊，并对鼠标邻近位置提供
+轻微 Dock 式放大；系统开启“减少动态效果”时自动关闭位移和放大动画。
+
+### 引文雪球
+
+- 选择当前文献库中的论文作为种子，支持参考文献、施引文献或双向扩展。
+- “每篇每方向上限”支持 10/15/25/40、自定义正整数和“所有”；按每篇种子、
+  每个方向独立计算。输入数字大于实际可用数量时返回全部，“所有”不设置内部数量上限。
+- 有限数量先应用年份过滤和去重；多篇种子分别计算额度，最终候选按论文去重并合并关系。
+- 自动按 OpenAlex、Semantic Scholar、OpenCitations/Crossref 的顺序尝试可用数据源；
+  单个来源限流、失败或引用列表被出版商隐藏时继续回退。
+- OpenAlex 和 Semantic Scholar 支持分页拉取；长任务实时保存当前种子、方向、页码和
+  已获取数量，大结果列表按 50 条分批展示。
+- 候选暂存在探索会话中，展示引用方向、关联种子、来源、年份和引用数；用户导入后才
+  写入个人文献库，默认不自动触发 RAG 索引。
+- 上游错误作为数据源提示保存，不会被解释为“论文没有引用”。
+
+### 证据矩阵
+
+- 选择 1～40 篇当前范围内的论文，按计算机/AI 通用模板或补充字段创建矩阵。
+- Worker 从 RAG 分块中均匀采样并调用 LLM；非空单元必须绑定有效原文片段，保存论文、
+  页码、章节和原文。无 LLM 时只返回规则定位的原文摘录。
+- 单元格区分 AI 草稿、人工已确认、资料不足和不适用；人工确认内容不会被重新抽取覆盖。
+- 支持导出 CSV、Markdown，以及只使用人工已确认单元格生成综述草稿。
+- 论文尚未建立全文索引时显示“缺少全文证据”，完成 RAG 索引后可重试。
+
+主要接口：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/v1/research/papers` | 获取当前范围的论文选择列表 |
+| `POST` | `/api/v1/research/citations` | 创建引文雪球探索 |
+| `GET` | `/api/v1/research/citations` | 查看最近探索 |
+| `GET` | `/api/v1/research/citations/{id}` | 查看探索状态和候选论文 |
+| `POST` | `/api/v1/research/citations/{id}/import` | 将候选导入个人文献库 |
+| `POST` | `/api/v1/research/citations/{id}/decision` | 忽略、恢复候选或更新人工决策 |
+| `POST` | `/api/v1/research/matrices` | 创建证据矩阵并排队抽取 |
+| `GET` | `/api/v1/research/matrices/{id}` | 查看矩阵、单元格和原文证据 |
+| `POST` | `/api/v1/research/matrices/{id}/cells/{row_id}/{column_key}` | 保存人工结论或确认状态 |
+| `POST` | `/api/v1/research/matrices/{id}/retry` | 重试失败或缺少全文证据的论文 |
 
 ## 采集与调度
 

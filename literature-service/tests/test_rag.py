@@ -14,6 +14,7 @@ from app.rag.chunker import estimate_tokens, split_blocks
 from app.rag.config import RagConfig
 from app.rag.downloader import DownloadError, PdfDownloader
 from app.rag.repository import RagRepository, summarize_job_progress
+from app.rag.service import merge_allowed_paper_ids
 from app.rag.embedding import (
     EmbeddingClient,
     EmbeddingError,
@@ -119,6 +120,13 @@ def test_job_progress_uses_latest_status_per_paper() -> None:
         "active": 3,
         "notStarted": 2,
     }
+
+
+def test_merge_allowed_paper_ids_keeps_order_and_deduplicates() -> None:
+    assert merge_allowed_paper_ids(
+        ["p-personal", "p-shared", "p-personal"],
+        ["p-public", "p-shared"],
+    ) == ["p-personal", "p-shared", "p-public"]
 
 
 def test_chunker_preserves_page_section_and_overlap() -> None:
@@ -791,6 +799,10 @@ def test_rag_scope_clause_and_prompt_injection_guard() -> None:
     assert "d.owner_user_id = %s" in personal_sql
     assert personal_params == ["user-a"]
     assert personal_sql != public_sql
+
+    combined_sql, combined_params = repository._scope_clause("all", "user-a")
+    assert combined_sql == personal_sql
+    assert combined_params == personal_params
 
     prompt = _qa_system_prompt().lower()
     assert "only the supplied evidence" in prompt
