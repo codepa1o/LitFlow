@@ -194,16 +194,9 @@ async function patchLitFlowKnowledgeUi(projectRoot) {
     "src/components/workspace/chats/chat-page.tsx",
   );
   let chat = await fs.readFile(chatPage, "utf8");
-  const chatBoxStart = chat.indexOf("<ChatBox");
-  const chatBoxOpeningEnd =
-    chatBoxStart >= 0 ? chat.indexOf(">", chatBoxStart) : -1;
-  const chatBoxOpeningTag =
-    chatBoxStart >= 0 && chatBoxOpeningEnd >= 0
-      ? chat.slice(chatBoxStart, chatBoxOpeningEnd + 1)
-      : "";
-  if (!chatBoxOpeningTag.includes("knowledgeScopeControl=")) {
+  if (!chat.includes("knowledgeScopeControl=")) {
     console.warn(
-      "[litflow-brand] 基础镜像的 ChatBox 尚未提供 knowledgeScopeControl，跳过知识库开关补丁",
+      "[litflow-brand] 基础镜像的对话输入区尚未提供 knowledgeScopeControl，跳过知识库开关补丁",
     );
     return;
   }
@@ -324,39 +317,27 @@ async function patchLitFlowKnowledgeUi(projectRoot) {
     "    [\n      currentKnowledgeScopeSnapshot,\n      editAndRegenerateMessage,\n      litflowKnowledge.enabled,\n      threadId,\n    ],",
   );
 
-  const legacySelector =
-    "                      knowledgeScopeControl={\n" +
-    "                        selectorVisible && knowledgeScope ? (\n" +
-    "                          <KnowledgeScopeSelector\n" +
-    "                            agentName=\"lead_agent\"\n" +
-    "                            disabled={thread.isLoading || isUploading}\n" +
-    "                            selection={knowledgeScope}\n" +
-    "                            onChange={setKnowledgeScope}\n" +
-    "                          />\n" +
-    "                        ) : undefined\n" +
-    "                      }";
-  const knowledgeSelector =
-    "                      knowledgeScopeControl={\n" +
-    "                        <>\n" +
-    "                          {selectorVisible && knowledgeScope ? (\n" +
-    "                            <KnowledgeScopeSelector\n" +
-    "                              agentName=\"lead_agent\"\n" +
-    "                              disabled={thread.isLoading || isUploading}\n" +
-    "                              selection={knowledgeScope}\n" +
-    "                              onChange={setKnowledgeScope}\n" +
-    "                            />\n" +
-    "                          ) : null}\n" +
-    "                          <LitFlowKnowledgeControl\n" +
-    "                            disabled={isMock || thread.isLoading || isUploading}\n" +
-    "                            mode={litflowKnowledge}\n" +
-    "                          />\n" +
-    "                        </>\n" +
-    "                      }";
   if (!chat.includes("<LitFlowKnowledgeControl")) {
-    if (!chat.includes(legacySelector)) {
+    const scopePropPattern =
+      /^([ \t]*)knowledgeScopeControl=\{\r?\n([\s\S]*?)\r?\n\1\}/m;
+    const scopeProp = scopePropPattern.exec(chat);
+    if (!scopeProp) {
       throw new Error("[litflow-brand] 未找到 ChatPage 知识库控件位置");
     }
-    chat = chat.replace(legacySelector, knowledgeSelector);
+    const indent = scopeProp[1];
+    const expression = scopeProp[2].trim();
+    const knowledgeSelector = [
+      `${indent}knowledgeScopeControl={`,
+      `${indent}  <>`,
+      `${indent}    {${expression}}`,
+      `${indent}    <LitFlowKnowledgeControl`,
+      `${indent}      disabled={isMock || thread.isLoading || isUploading}`,
+      `${indent}      mode={litflowKnowledge}`,
+      `${indent}    />`,
+      `${indent}  </>`,
+      `${indent}}`,
+    ].join("\n");
+    chat = chat.replace(scopeProp[0], knowledgeSelector);
   }
   await fs.writeFile(chatPage, chat, "utf8");
 
