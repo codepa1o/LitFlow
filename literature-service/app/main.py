@@ -34,6 +34,7 @@ from .rag.service import RagService, create_rag_service, merge_allowed_paper_ids
 from .research.matrix import DEFAULT_MATRIX_COLUMNS, normalize_columns
 from .research.repository import ResearchRepository
 from .survey import LlmConfig, generate_survey, load_llm_config
+from .wechat import WechatBindingRepository, router as wechat_router
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -282,6 +283,14 @@ async def lifespan(app: FastAPI):
     if research_repository.database_url:
         await asyncio.to_thread(research_repository.ensure_schema)
     app.state.research_repo = research_repository
+    wechat_repository = WechatBindingRepository(
+        settings.database_url,
+        settings.wechat_credentials_key,
+        enabled=settings.wechat_enabled,
+    )
+    if wechat_repository.configured:
+        await asyncio.to_thread(wechat_repository.ensure_schema)
+    app.state.wechat_repo = wechat_repository
     app.state.revision = await asyncio.to_thread(repository.get_revision) if repository.available else 0
     app.state.refresh_lock = asyncio.Lock()
     app.state.user_datasets = {}
@@ -320,6 +329,7 @@ app = FastAPI(
     version=__version__,
     lifespan=lifespan,
 )
+app.include_router(wechat_router)
 
 _cors_origins = get_settings().cors_origins
 if _cors_origins:

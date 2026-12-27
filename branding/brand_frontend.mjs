@@ -377,6 +377,46 @@ async function patchLitFlowKnowledgeUi(projectRoot) {
   await fs.writeFile(messageItem, item, "utf8");
 }
 
+async function patchLitFlowWechatSettings(projectRoot) {
+  const dialogPath = path.join(
+    projectRoot,
+    "src/components/workspace/settings/settings-dialog.tsx",
+  );
+  let dialog = await fs.readFile(dialogPath, "utf8");
+  const oldLoader =
+    "const ChannelsSettingsPage = dynamic(\n" +
+    "  () =>\n" +
+    '    import("./channels-settings-page").then(\n' +
+    "      (module) => module.ChannelsSettingsPage,\n" +
+    "    ),\n" +
+    "  { loading: SettingsPageLoading },\n" +
+    ");";
+  const newLoader =
+    "const LitFlowWechatSettingsPage = dynamic(\n" +
+    "  () =>\n" +
+    '    import("./litflow-wechat-settings-page").then(\n' +
+    "      (module) => module.LitFlowWechatSettingsPage,\n" +
+    "    ),\n" +
+    "  { loading: SettingsPageLoading },\n" +
+    ");";
+  if (!dialog.includes(newLoader)) {
+    if (!dialog.includes(oldLoader)) {
+      throw new Error("[litflow-brand] 未找到渠道设置页动态导入位置");
+    }
+    dialog = dialog.replace(oldLoader, newLoader);
+  }
+  const oldRender = '{activeId === "channels" && <ChannelsSettingsPage />}';
+  const newRender =
+    '{activeId === "channels" && <LitFlowWechatSettingsPage />}';
+  if (!dialog.includes(newRender)) {
+    if (!dialog.includes(oldRender)) {
+      throw new Error("[litflow-brand] 未找到渠道设置页渲染位置");
+    }
+    dialog = dialog.replace(oldRender, newRender);
+  }
+  await fs.writeFile(dialogPath, dialog, "utf8");
+}
+
 const targets = new Set(
   await collectFiles(path.join(projectRoot, "src")),
 );
@@ -386,5 +426,6 @@ for (const file of targets) {
 }
 
 await patchLitFlowKnowledgeUi(projectRoot);
+await patchLitFlowWechatSettings(projectRoot);
 await copyOverrides(overridesRoot, projectRoot);
 console.log(`[litflow-brand] branded ${targets.size} frontend files`);

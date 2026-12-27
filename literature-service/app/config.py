@@ -49,6 +49,8 @@ class Settings:
     isolation_enabled: bool
     auth_secret: str
     auth_token_ttl_seconds: int
+    wechat_enabled: bool
+    wechat_credentials_key: str
     llm_timeout_seconds: float
     cors_origins: tuple[str, ...]
     dataset_refresh_seconds: float
@@ -132,6 +134,8 @@ def get_settings() -> Settings:
         isolation_enabled=_env_bool("LITERATURE_ISOLATION_ENABLED", True),
         auth_secret=os.getenv("LITERATURE_AUTH_SECRET", "").strip(),
         auth_token_ttl_seconds=_env_int("LITERATURE_AUTH_TOKEN_TTL_SECONDS", 60, 5, 300),
+        wechat_enabled=_env_bool("WECHAT_ENABLED", True),
+        wechat_credentials_key=os.getenv("WECHAT_CREDENTIALS_KEY", "").strip(),
         llm_timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "25")),
         cors_origins=origins,
         dataset_refresh_seconds=float(os.getenv("DATASET_REFRESH_SECONDS", "10")),

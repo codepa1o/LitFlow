@@ -107,6 +107,8 @@ services:
       DATABASE_URL: postgresql://litflow:${POSTGRES_PASSWORD:-litflow_dev_password}@postgres:5432/litflow
       LITERATURE_ISOLATION_ENABLED: ${LITERATURE_ISOLATION_ENABLED:-true}
       LITERATURE_AUTH_SECRET: ${LITERATURE_AUTH_SECRET:-}
+      WECHAT_ENABLED: ${WECHAT_ENABLED:-true}
+      WECHAT_CREDENTIALS_KEY: ${WECHAT_CREDENTIALS_KEY:-}
       EXPORT_DIR: /app/output
       LLM_CONFIG_PATH: /app/config/llm_config.properties
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-25}
@@ -321,6 +323,7 @@ services:
       LIVE_SEARCH_CLIENT_TIMEOUT_SECONDS: ${LIVE_SEARCH_CLIENT_TIMEOUT_SECONDS:-25}
       DEER_FLOW_INTERNAL_AUTH_TOKEN: ${DEER_FLOW_INTERNAL_AUTH_TOKEN:-}
       DEER_FLOW_CREDENTIALS_KEY: ${DEER_FLOW_CREDENTIALS_KEY:-}
+      WECHAT_ENABLED: ${WECHAT_ENABLED:-true}
     volumes:
       - gateway_data:/app/backend/.deer-flow
       - gateway_skills:/app/skills/custom

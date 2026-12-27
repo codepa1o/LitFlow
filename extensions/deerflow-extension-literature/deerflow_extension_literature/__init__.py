@@ -1141,3 +1141,8 @@ def install(registry, config):
     if registry.plugin(contribution) is not True:
         raise RuntimeError("This host does not support full-stack literature plugins")
     registry.middlewares(LitFlowKnowledgeContributor(client))
+    from .wechat_bridge import WechatBridge, create_wechat_router
+
+    wechat_bridge = WechatBridge(client, service_url)
+    registry.service(wechat_bridge)
+    registry.routers((create_wechat_router(wechat_bridge),))

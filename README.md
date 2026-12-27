@@ -175,6 +175,21 @@ docker compose exec litflow-api python -m app.rag.cli evaluate `
 50 条种子评测集可用 `literature-service/scripts/build_rag_eval_dataset.py` 重新生成；
 详细结果和限制见 `docs/RAG_PoC报告.md`。
 
+## 个人微信 ClawBot
+
+登录用户在“设置 → 渠道”中可以扫码绑定自己的微信 ClawBot。绑定使用腾讯官方
+iLink 长轮询接口，每个绑定账号有独立轮询游标、消息去重和会话映射；入站消息通过
+当前 Gateway 的 ChannelManager 进入同一套 Agent、模型、工具、记忆和文献 RAG，
+并使用绑定用户的 `owner_user_id` 隔离文件与会话。
+
+- 凭证由 `litflow-api` 使用 PostgreSQL `pgcrypto` 的 AES-256 加密保存；
+- Gateway 仅通过 Docker 内部网络读取凭证，状态目录不保存 `bot_token`；
+- 一个 ClawBot 首次发言的微信发送者会固定为该绑定账号的唯一对端；
+- 支持二维码、数字验证码、连接状态、重新绑定和解除绑定；
+- 首版覆盖私聊文本和完整 Agent 对话，媒体收发与定时主动推送留待后续扩展。
+
+详细部署、接口和排查说明见 `docs/微信个人机器人接入说明.md`。
+
 ## 科研证据工作台
 
 工作台新增“引文雪球”和“证据矩阵”两个页签，相关数据保存在 PostgreSQL 的
@@ -412,6 +427,9 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8090/api/v1/admin/reload
 - `AUTH_JWT_SECRET`：启用登录时使用的会话签名密钥，至少 32 位，只保存在本地 `.env`；
 - `LITERATURE_ISOLATION_ENABLED`：默认 `true`，论文库按登录用户隔离；
 - `LITERATURE_AUTH_SECRET`：Gateway 与 literature-service 共享的服务令牌签名密钥；
+- `WECHAT_ENABLED`、`WECHAT_CREDENTIALS_KEY`：个人微信 ClawBot 开关与凭证加密密钥，
+  加密密钥至少 32 位并应与数据库分开保存；
+- `DEER_FLOW_INTERNAL_AUTH_TOKEN`：Gateway 内部调用认证令牌，多进程部署时必须固定；
 - `INGEST_*`：定时采集、数据源、条数与查询词；
 - `DATASET_REFRESH_SECONDS`、`WORKER_POLL_SECONDS`：热刷新与任务轮询间隔；
 - `SEMANTIC_SCHOLAR_API_KEY`：Semantic Scholar API Key，用于避免匿名公共池限流；
