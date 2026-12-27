@@ -194,6 +194,19 @@ async function patchLitFlowKnowledgeUi(projectRoot) {
     "src/components/workspace/chats/chat-page.tsx",
   );
   let chat = await fs.readFile(chatPage, "utf8");
+  const chatBoxStart = chat.indexOf("<ChatBox");
+  const chatBoxOpeningEnd =
+    chatBoxStart >= 0 ? chat.indexOf(">", chatBoxStart) : -1;
+  const chatBoxOpeningTag =
+    chatBoxStart >= 0 && chatBoxOpeningEnd >= 0
+      ? chat.slice(chatBoxStart, chatBoxOpeningEnd + 1)
+      : "";
+  if (!chatBoxOpeningTag.includes("knowledgeScopeControl=")) {
+    console.warn(
+      "[litflow-brand] 基础镜像的 ChatBox 尚未提供 knowledgeScopeControl，跳过知识库开关补丁",
+    );
+    return;
+  }
 
   const knowledgeImport =
     'import {\n' +
