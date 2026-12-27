@@ -19,11 +19,19 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from app.channels.commands import is_known_channel_command
 from app.channels.manager import ChannelManager
-from app.channels.message_bus import InboundMessage, MessageBus
+from app.channels.message_bus import (
+    InboundMessage,
+    InboundMessageType,
+    MessageBus,
+    cleanup_inbound_files,
+)
 from app.channels.store import JsonChannelStore
-from app.channels.wechat import WechatChannel
+from app.channels.wechat import MessageItemType, WechatChannel
 from app.gateway.deps import get_current_user_from_request
+
+from .wechat_batch import WechatInboundBatcher
 
 logger = logging.getLogger(__name__)
 
@@ -165,6 +173,59 @@ class PersonalWechatChannel(WechatChannel):
             else None
         )
         self._wechat_api = api
+        state_dir = Path(str(config.get("state_dir") or "")).resolve()
+        idle_seconds = self._env_seconds(
+            "LITFLOW_WECHAT_BATCH_IDLE_SECONDS",
+            3.0,
+            0.05,
+            30.0,
+        )
+        max_seconds = self._env_seconds(
+            "LITFLOW_WECHAT_BATCH_MAX_SECONDS",
+            30.0,
+            idle_seconds,
+            120.0,
+        )
+        self._batcher = WechatInboundBatcher(
+            state_dir,
+            self._publish_merged_turn,
+            idle_seconds=idle_seconds,
+            max_seconds=max_seconds,
+        )
+
+    @staticmethod
+    def _env_seconds(
+        name: str,
+        default: float,
+        minimum: float,
+        maximum: float,
+    ) -> float:
+        try:
+            value = float(os.getenv(name, str(default)))
+        except ValueError:
+            value = default
+        return max(minimum, min(value, maximum))
+
+    async def start(self) -> None:
+        await super().start()
+        if self.is_running:
+            await self._batcher.start()
+
+    async def stop(self) -> None:
+        await self._batcher.stop()
+        await super().stop()
+
+    async def discard_pending(self) -> None:
+        await self._batcher.discard()
+
+    async def _publish_merged_turn(self, message: InboundMessage) -> bool:
+        return await super()._publish_inbound_or_drop(message)
+
+    async def _publish_inbound_or_drop(self, message: InboundMessage) -> bool:
+        if message.msg_type == InboundMessageType.COMMAND:
+            await self._batcher.flush_now(message.chat_id)
+            return await super()._publish_inbound_or_drop(message)
+        return await self._batcher.add(message)
 
     def _base_info(self) -> dict[str, str]:
         return {
@@ -218,6 +279,86 @@ class PersonalWechatChannel(WechatChannel):
             )
         except Exception:
             logger.warning("[LitFlow WeChat] failed to mark binding as expired")
+
+    async def _handle_update(self, raw_message: Any) -> None:
+        if not isinstance(raw_message, dict):
+            return
+        if raw_message.get("message_type") != 1:
+            return
+        chat_id = str(
+            raw_message.get("from_user_id")
+            or raw_message.get("ilink_user_id")
+            or ""
+        ).strip()
+        if not chat_id or not self._check_user(chat_id):
+            return
+        text = self._extract_text(raw_message)
+        context_token = str(raw_message.get("context_token") or "").strip()
+        item_list = raw_message.get("item_list")
+        expected_files = 0
+        if isinstance(item_list, list):
+            expected_files = sum(
+                1
+                for item in item_list
+                if isinstance(item, Mapping)
+                and item.get("type")
+                in {int(MessageItemType.IMAGE), int(MessageItemType.FILE)}
+            )
+        files = await self._extract_inbound_files(raw_message)
+        failed_files = max(0, expected_files - len(files))
+        if failed_files:
+            logger.warning(
+                "[LitFlow WeChat] %d attachment(s) could not be received",
+                failed_files,
+            )
+        if not text and not files and not failed_files:
+            return
+        thread_ts = (
+            context_token
+            or str(
+                raw_message.get("client_id")
+                or raw_message.get("msg_id")
+                or ""
+            ).strip()
+            or None
+        )
+        if context_token:
+            self._context_tokens_by_chat[chat_id] = context_token
+            if thread_ts:
+                self._context_tokens_by_thread[thread_ts] = context_token
+        published = False
+        try:
+            inbound = self._make_inbound(
+                chat_id=chat_id,
+                user_id=chat_id,
+                text=text,
+                msg_type=(
+                    InboundMessageType.COMMAND
+                    if is_known_channel_command(text)
+                    else InboundMessageType.CHAT
+                ),
+                thread_ts=thread_ts,
+                files=files,
+                metadata={
+                    "context_token": context_token,
+                    "ilink_user_id": chat_id,
+                    "message_id": str(
+                        raw_message.get("message_id")
+                        or raw_message.get("msg_id")
+                        or ""
+                    ).strip(),
+                    "ref_msg": self._extract_ref_message(raw_message),
+                    "litflow_wechat_attachment_failures": failed_files,
+                },
+            )
+            inbound.topic_id = None
+            inbound = await self._attach_connection_identity(inbound)
+            if failed_files:
+                inbound.metadata["litflow_wechat_attachment_failures"] = failed_files
+            published = await self._publish_inbound_or_drop(inbound)
+        finally:
+            if not published:
+                await cleanup_inbound_files(files)
 
     async def _attach_connection_identity(self, inbound: InboundMessage) -> InboundMessage:
         peer_user_id = str(inbound.user_id or "").strip()
@@ -344,7 +485,7 @@ class WechatBridge:
                 binding = wanted.get(binding_id)
                 if binding is None or self._signature(binding) != runtime.signature:
                     try:
-                        await self._stop_runtime(runtime)
+                        await self._stop_runtime(runtime, discard_pending=True)
                     except Exception:
                         logger.exception("[LitFlow WeChat] failed to stop binding worker")
                     else:
@@ -435,8 +576,15 @@ class WechatBridge:
             channel=channel,
         )
 
-    async def _stop_runtime(self, runtime: _Runtime) -> None:
+    async def _stop_runtime(
+        self,
+        runtime: _Runtime,
+        *,
+        discard_pending: bool = False,
+    ) -> None:
         try:
+            if discard_pending:
+                await runtime.channel.discard_pending()
             await runtime.channel.stop()
         finally:
             await runtime.manager.stop()
@@ -640,7 +788,7 @@ class WechatBridge:
         disconnected = await self.api.disconnect(owner_user_id)
         for binding_id, runtime in list(self._runtimes.items()):
             if runtime.binding.get("owner_user_id") == owner_user_id:
-                await self._stop_runtime(runtime)
+                await self._stop_runtime(runtime, discard_pending=True)
                 self._runtimes.pop(binding_id, None)
         return disconnected
 

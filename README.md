@@ -186,6 +186,7 @@ iLink 长轮询接口，每个绑定账号有独立轮询游标、消息去重�
 - Gateway 仅通过 Docker 内部网络读取凭证，状态目录不保存 `bot_token`；
 - 一个 ClawBot 首次发言的微信发送者会固定为该绑定账号的唯一对端；
 - 支持二维码、数字验证码、连接状态、重新绑定和解除绑定；
+- 连续到达的文件、文字会按会话合并为一个 Agent Turn；
 - 首版覆盖私聊文本和完整 Agent 对话，媒体收发与定时主动推送留待后续扩展。
 
 详细部署、接口和排查说明见 `docs/微信个人机器人接入说明.md`。
@@ -429,6 +430,8 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8090/api/v1/admin/reload
 - `LITERATURE_AUTH_SECRET`：Gateway 与 literature-service 共享的服务令牌签名密钥；
 - `WECHAT_ENABLED`、`WECHAT_CREDENTIALS_KEY`：个人微信 ClawBot 开关与凭证加密密钥，
   加密密钥至少 32 位并应与数据库分开保存；
+- `LITFLOW_WECHAT_BATCH_IDLE_SECONDS`、`LITFLOW_WECHAT_BATCH_MAX_SECONDS`：连续微信
+  文件和文字合并成一轮对话的静默窗口与最大等待时间，默认分别为 3 秒和 30 秒；
 - `DEER_FLOW_INTERNAL_AUTH_TOKEN`：Gateway 内部调用认证令牌，多进程部署时必须固定；
 - `INGEST_*`：定时采集、数据源、条数与查询词；
 - `DATASET_REFRESH_SECONDS`、`WORKER_POLL_SECONDS`：热刷新与任务轮询间隔；
